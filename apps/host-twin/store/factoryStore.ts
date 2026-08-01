@@ -94,16 +94,30 @@ const DEFAULT_LAYOUT: LayoutConfig = {
 
 const BUILT_IN_PANEL_IDS = new Set(["canvas", "charts", "agent", "detail", "rules", "mes", "inspector"])
 
+// 한 줄로 이어진 생산 라인처럼 보이도록 배치: 프레스(M1) → 컨베이어(M4, 스케일로 간격에
+// 맞게 늘림) → CNC(M2) → CNC #2(M3, 인접 배치) → 프레스 #2(M5). AMR(R1~R3)은 라인
+// 양옆 대기 위치에 배치해 실제 부품 이송 동선처럼 보이게 한다. z=10 고정으로 한 줄 정렬 —
+// 컨베이어 지오메트리(threeHelpers.ts MACHINE_SUBMESH_DEFS.conveyor)가 로컬 x축으로만
+// 긴 형태라 회전 필드가 없는 현재 PlacedEntity 모델에서는 한 축 정렬이 자연스럽다.
 const DEFAULT_PLACED_ENTITIES: PlacedEntity[] = [
-  { id: "M1", type: "press",    x: 3,  z: 3,  label: "프레스" },
-  { id: "M2", type: "cnc",      x: 7,  z: 3,  label: "CNC" },
-  { id: "M3", type: "cnc",      x: 12, z: 3,  label: "CNC #2" },
-  { id: "M4", type: "conveyor", x: 3,  z: 12, label: "컨베이어" },
-  { id: "M5", type: "press",    x: 12, z: 12, label: "프레스 #2" },
-  { id: "R1", type: "robot",    x: 10, z: 10, label: "AMR #1" },
-  { id: "R2", type: "robot",    x: 5,  z: 5,  label: "AMR #2" },
-  { id: "R3", type: "robot",    x: 15, z: 5,  label: "AMR #3" },
+  { id: "M1", type: "press",    x: 2,    z: 10, label: "프레스" },
+  { id: "M2", type: "cnc",      x: 7,    z: 10, label: "CNC" },
+  { id: "M3", type: "cnc",      x: 9,    z: 10, label: "CNC #2" },
+  { id: "M4", type: "conveyor", x: 4.55, z: 10, label: "컨베이어" },
+  { id: "M5", type: "press",    x: 12,   z: 10, label: "프레스 #2" },
+  { id: "R1", type: "robot",    x: 4.5,  z: 13, label: "AMR #1" },
+  { id: "R2", type: "robot",    x: 9,    z: 7,  label: "AMR #2" },
+  { id: "R3", type: "robot",    x: 13,   z: 13, label: "AMR #3" },
 ]
+
+// 프레스는 실제 공장에서 존재감이 큰 중장비라 살짝 키우고, 컨베이어는 위 배치의 프레스↔CNC
+// 간격(약 3.7유닛)을 정확히 메우도록 길이(x)만 1.5배로 늘린다 — AddEntityModal의 스케일
+// 슬라이더와 동일한 EntityScale 메커니즘을 초기값으로 미리 채워 넣은 것뿐이다.
+const DEFAULT_ENTITY_SCALES: Record<string, EntityScale> = {
+  M1: { x: 1.2, y: 1.2, z: 1.2 },
+  M4: { x: 1.5, y: 1,   z: 1   },
+  M5: { x: 1.2, y: 1.2, z: 1.2 },
+}
 
 // ─── 스토어 인터페이스 ────────────────────────────────────────────────
 interface FactoryStore {
@@ -553,7 +567,7 @@ export const useFactoryStore = create<FactoryStore>((set, get) => ({
   snapUnit: 1.0,
   setSnapUnit: (unit) => set({ snapUnit: unit }),
 
-  entityScales: {},
+  entityScales: DEFAULT_ENTITY_SCALES,
   setEntityScale: (entityId, scale) =>
     set((state) => ({ entityScales: { ...state.entityScales, [entityId]: scale } })),
 

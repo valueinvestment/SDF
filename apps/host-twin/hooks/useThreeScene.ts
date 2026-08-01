@@ -131,7 +131,9 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
         const { x, z } = hits[0].point
         if (!ghostRef.current) {
           const type = store.placementMode.type
-          const ghost = type === "robot"
+          // robot/custom엔 MACHINE_SUBMESH_DEFS 정의가 없다 — press/cnc/conveyor만
+          // 실제 프리뷰 형상을 만들고, 나머지는 빈 그룹(투명 프리뷰 없음)으로 대체한다.
+          const ghost = type === "robot" || type === "custom"
             ? new THREE.Group()
             : buildMachineGroup("ghost", type as MachineType)
           ghost.traverse((obj) => {
