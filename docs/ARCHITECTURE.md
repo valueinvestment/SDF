@@ -1,8 +1,16 @@
 # System Architecture
 # SDF Digital Twin Multi-Agent Simulator
 
-**Date:** 2026-06-08  
-**Version:** 1.3
+**Date:** 2026-06-08 (original) — **fact-checked against code and corrected 2026-08-07**
+**Version:** 1.4
+
+> **2026-08-07 accuracy pass:** this document was written before the Turborepo/pnpm
+> monorepo migration and the Phase 0–9 plugin platform work, and had drifted from the
+> code in several places (some since the original write, some introduced by later
+> refactors). Every claim below was re-verified against `main` at commit `87ab8ee`.
+> Corrected claims are marked **[corrected]** with the old claim kept in a blockquote
+> for context. Claims that can't be checked from the repo alone (e.g. third-party
+> service behavior) are marked **[unverifiable from code]**.
 
 ---
 
@@ -18,29 +26,37 @@ Two independently deployed services communicate over a single persistent WebSock
 │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  │
 │  │  Three.js    │  │   ECharts    │  │  Agent Panel │  │
 │  │  (WebGL)     │  │  (Canvas)    │  │  (React DOM) │  │
-│  │  60fps loop  │  │  4Hz update  │  │  event-driven│  │
+│  │  60fps loop  │  │  unthrottled │  │  event-driven│  │
+│  │              │  │  (≤10Hz, no  │  │              │  │
+│  │              │  │   gate — see │  │              │  │
+│  │              │  │   §3.1)      │  │              │  │
 │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  │
 │         │                 │                  │          │
 │         └─────────────────┴──────────────────┘          │
 │                           │                             │
 │                    Zustand Store                        │
-│                    + robotPosRef (bypass)               │
+│                    (robot positions ARE written here     │
+│                     too — see §3.1)                      │
 │                           │                             │
 │                    useWebSocket hook                    │
-│                    (RAF drain queue)                    │
+│                    (RAF drain queue — sensor_update      │
+│                     bypasses it, see §3.2)               │
 └───────────────────────────┬─────────────────────────────┘
                             │ WebSocket (wss://) — bidirectional
-                            │ backend→frontend: ~10Hz sensor stream, agent events
+                            │ backend→frontend: 10Hz sensor stream, agent events
                             │ frontend→backend: sync_entities on connect / entity change
 ┌───────────────────────────┴─────────────────────────────┐
 │                     BACKEND (Railway)                   │
 │  FastAPI + Python + asyncio                             │
 │                                                         │
 │  ┌──────────────────────────────────────────────────┐   │
-│  │  SensorSimulator (asyncio task, 10Hz)            │   │
+│  │  CollectorRegistry (polls SensorSimulator @10Hz) │   │
+│  │  → PipelineRegistry.run() per tick                │   │
 │  │  - dynamic entity list (synced from frontend)    │   │
 │  │  - default: 5 machines + 3 robots                │   │
 │  │  - fault injection picks from live machine list  │   │
+│  │  (this plugin layer wraps the original           │   │
+│  │   SensorSimulator — see §2.3)                    │   │
 │  └─────────────────────┬────────────────────────────┘   │
 │                        │                                │
 │                   EventBus (asyncio.Queue)              │
@@ -68,14 +84,21 @@ Two independently deployed services communicate over a single persistent WebSock
 
 Single Python process. All components run as `asyncio` tasks within one event loop — no threads, no subprocesses.
 
+**[corrected]** — the task list was incomplete; two tasks (the 2Hz detail stream and the plugin hot-reload watcher) existed in the codebase but weren't in this diagram, and `broadcast_loop()`'s actual job has changed (see §2.2).
+
 ```
 FastAPI process (uvicorn)
 │
-├── asyncio task: simulation_loop()      ← 10Hz tick
-├── asyncio task: broadcast_loop()       ← drains EventBus to WS clients
-└── asyncio task: orchestrator.start()  ← listens for ANOMALY_DETECTED
-      └── asyncio.create_task: _run_chain()  ← spawned per anomaly, non-blocking
+├── collector_registry.start_all()          ← per-Collector background poll tasks (10Hz default)
+├── asyncio task: simulation_loop()         ← 10Hz tick: reads collector cache, runs pipeline, broadcasts
+├── asyncio task: broadcast_loop()          ← drains EventBus (no longer forwards to WS — see §2.2)
+├── asyncio task: orchestrator.start()      ← listens for "anomaly_detected"
+│     └── asyncio.create_task: _run_chain()  ← spawned per anomaly, non-blocking
+├── asyncio task: detail_loop()             ← 2Hz, streams to subscribe_detail clients
+└── asyncio task: dynamic_loader_loop()     ← watches plugins/uploaded/ for hot-reloadable
+                                                Collectors/PipelineStages (5s poll)
 ```
+(`apps/backend-sim/main.py:138-146`)
 
 ### 2.2 EventBus
 
@@ -89,12 +112,15 @@ class EventBus:
     def subscribe(self) -> asyncio.Queue: ...
     async def publish(self, event: Any) -> None: ...
 ```
+(`apps/backend-sim/gateway/event_bus.py` — verified line-for-line)
 
 **Event types:**
 | Event type | Publisher | Subscriber(s) |
 |---|---|---|
-| `sensor_update` | SensorSimulator | broadcast_loop |
-| `anomaly_detected` | SensorSimulator | AgentOrchestrator |
+| `sensor_update` | `simulation_loop` | `broadcast_loop` (see correction below) |
+| `anomaly_detected` | `simulation_loop` | `AgentOrchestrator` |
+
+**[corrected]** — the doc previously implied `broadcast_loop` is what pushes `sensor_update` out to WebSocket clients. It isn't, anymore: `simulation_loop` calls `gateway.broadcast(msg)` **directly** (`main.py:97`) and *also* publishes the same message to the bus (`main.py:98`, comment: `# still notify orchestrator`). `broadcast_loop` (`main.py:103-109`) only does `await q.get()` in a loop and discards the result — its comment says outright: `# drain bus; sensor_update is already broadcast directly in simulation_loop`. Its real job today is preventing that subscriber queue from growing unbounded, not routing messages to clients. The `AgentOrchestrator`'s subscriber queue also receives `sensor_update` events but ignores them (`orchestrator.py:26` only matches `"anomaly_detected"`).
 
 ### 2.3 SensorSimulator
 
@@ -103,7 +129,13 @@ Generates deterministic-but-randomized sensor data. Key behaviors:
 - **Normal range**: vibration 20–80 Hz, temperature 40–90°C, current 5–30A
 - **Fault range**: vibration 120–200 Hz, temperature 110–150°C, current 40–60A
 - **Fault injection**: one machine at a time, every 60–120s, lasting 30s, picks from live machine list
-- **Robot positions**: static per entity (updated only when Agent B dispatches)
+- **Robot positions**: static per entity, **[corrected]** never updated at runtime by anything.
+  > Old claim: *"updated only when Agent B dispatches"*. `SensorSimulator.move_robot()` and
+  > `set_robot_status()` exist (`simulator/sensor_simulator.py:36-42`) but have **zero call
+  > sites** anywhere in the backend, including the agent chain and tests
+  > (`grep -rn "move_robot\|set_robot_status" apps/backend-sim` outside their own
+  > definitions returns nothing). Agent B's dispatch only broadcasts a `robot_dispatch`
+  > message for the frontend to animate — it never calls back into the simulator.
 - **Dynamic entity list**: `sync_entities(machines, robots)` reconciles the simulator's internal state with the frontend's placed entity list — new entities start generating data immediately on the next tick, removed entities are silently dropped
 
 ```python
@@ -114,6 +146,15 @@ simulator.sync_entities(
 )
 ```
 
+**Not previously documented:** `SensorSimulator` is no longer called directly by the main
+loop. It's wrapped by `SimulatorCollector` (`plugins/simulator_collector.py`), which
+`CollectorRegistry` polls at 10Hz (`poll_interval_sec=0.1`) and caches; `simulation_loop`
+reads that cache and runs it through `PipelineRegistry.run()` before broadcasting
+(`main.py:70-76`). The numeric ranges and 10Hz cadence above are unchanged by this — the
+Collector just wraps `simulator.tick()` — but the mechanism is a plugin-registry
+indirection this document didn't mention. This is the backend half of the plugin
+platform (Phase 0–9); see `docs/superpowers/specs/2026-07-22-plugin-platform-roadmap-v2.md`.
+
 ### 2.4 DetailSimulator
 
 Generates 2Hz machine wear/thermal and robot path detail, streamed only to clients subscribed to a specific entity (`subscribe_detail` / `unsubscribe_detail`). Key behaviors:
@@ -122,6 +163,8 @@ Generates 2Hz machine wear/thermal and robot path detail, streamed only to clien
 - **Robot path**: current position + patrol waypoints derived from entity position
 - **Dynamic machines**: `sync_machines(machine_ids)` adds new entries to the wear model, removes departed ones
 - **Dynamic robots**: `sync_robots(robots)` updates the internal position map used by `get_robot_path()`
+
+**Verified** — `apps/backend-sim/simulator/detail_simulator.py` matches this description exactly, including `get_robot_path()`'s hardcoded square patrol pattern and the 2Hz tick (`main.py:129`, `await asyncio.sleep(0.5)`).
 
 ### 2.5 WebSocketGateway
 
@@ -135,45 +178,62 @@ Manages WebSocket connections and routes inbound client messages.
 | `unsubscribe_detail` | Stop streaming detail data to this client |
 | `sync_entities` | Reconcile simulator + detail simulator state; update entity registry |
 
-**Entity registry** (`_entity_registry: dict[str, str]`) — maintained on each `sync_entities` call. Maps `entity_id → "machine" | "robot"`. Used by `detail_loop` via `get_entity_category(entity_id)` instead of fragile ID-prefix matching (`startswith("M")`), so dynamic IDs like `press-1730000000000` route correctly.
+**Verified** — `apps/backend-sim/gateway/ws_gateway.py:28-33` matches exactly, no other inbound types handled.
+
+**Entity registry** (`_entity_registry: dict[str, str]`) — maintained on each `sync_entities` call. Maps `entity_id → "machine" | "robot"`. Used by `get_entity_category(entity_id)`.
+
+**[corrected]** — the doc said this registry is used *"instead of fragile ID-prefix matching (`startswith("M")`)"*, implying the prefix check was removed. It wasn't: `get_entity_category()` (`ws_gateway.py:59-69`) checks the registry first and **falls back to the same `startswith("M")`/`startswith("R")` prefix check** for any entity not yet seen by `sync_entities` (e.g., briefly around startup, before the frontend's first sync lands). The registry is the primary path and the prefix check is a deliberate fallback, not a full replacement.
 
 ### 2.6 AgentOrchestrator
 
 Runs `agent_a → agent_b → agent_c` as a non-blocking `asyncio.create_task()`. The simulation loop and WebSocket broadcast continue at full speed during agent chain execution.
 
-Chain execution emits WebSocket messages at each step:
+Chain execution emits WebSocket messages at each step (`apps/backend-sim/agents/orchestrator.py:56-109`):
 1. `alert` → frontend shows AlertBanner
 2. `agent_event {A, running}` → Agent Panel shows spinner
 3. `agent_event {A, complete, summary}` → Agent Panel shows result
-4. `agent_event {B, running}` → ...
-5. `agent_event {B, complete, summary}`
-6. `robot_dispatch` → Three.js animates robot
-7. `agent_event {C, running}`
-8. `agent_event {C, complete, summary}` → RICE report visible
+4. **[corrected — step added]** `component_fault` → machine mesh shows the faulted
+   component, **only if** Agent A returned `affected_components` and wasn't a fallback
+   response (`orchestrator.py:76-87`). The original 8-step list omitted this message
+   entirely.
+5. `agent_event {B, running}` → ...
+6. `agent_event {B, complete, summary}`
+7. `robot_dispatch` → Three.js animates robot
+8. `agent_event {C, running}`
+9. `agent_event {C, complete, summary}` → RICE report visible
 
 ### 2.7 File Structure
 
+**[corrected]** — this section described the pre-monorepo layout (`backend/` at repo
+root). The actual path is `apps/backend-sim/`, and the plugin system (`plugins/`, 9
+files) and most of the test suite (13 files, not 3) were missing entirely.
+
 ```
-backend/
-├── main.py                    # FastAPI app, lifespan wiring, simulation/detail/broadcast loops
+apps/backend-sim/
+├── main.py                    # FastAPI app, lifespan wiring, simulation/detail/broadcast/dynamic-loader loops
 ├── pyproject.toml             # uv-managed dependencies
-├── .env                       # ANTHROPIC_API_KEY (not committed)
 ├── gateway/
 │   ├── event_bus.py           # asyncio.Queue pub/sub
 │   └── ws_gateway.py          # WebSocket manager + entity registry + sync_entities handler
 ├── simulator/
 │   ├── models.py              # Pydantic: MachineState, RobotState, SensorSnapshot
-│   ├── sensor_simulator.py    # 10Hz tick, dynamic entity list, fault injection
+│   ├── sensor_simulator.py    # base data generator, 20-80/120-200Hz vibration ranges etc.
 │   └── detail_simulator.py    # 2Hz machine wear/thermal + robot path, dynamic sync
+├── plugins/                    # ← plugin platform (not documented pre-2026-08-07 rewrite)
+│   ├── contracts.py            # Collector / PipelineStage protocols
+│   ├── collector_registry.py   # polls registered Collectors on their own interval
+│   ├── pipeline_registry.py    # runs registered PipelineStages over collected state
+│   ├── simulator_collector.py  # wraps SensorSimulator as a Collector
+│   ├── installed.py            # production collector/pipeline-stage registrations
+│   ├── dynamic_loader.py       # hot-loads .py files dropped into plugins/uploaded/
+│   ├── error_detection.py      # diffs plugin error counts, emits plugin_error events
+│   └── errors.py
 ├── agents/
 │   ├── orchestrator.py        # Chain coordinator (guards against removed machines)
 │   ├── agent_a.py             # Diagnostic (Claude API)
 │   ├── agent_b.py             # Routing (Claude API)
 │   └── agent_c.py             # RICE Decision (Claude API)
-└── tests/
-    ├── test_models.py
-    ├── test_simulator.py
-    └── test_agents.py
+└── tests/                      # 13 files — see apps/backend-sim/tests/
 ```
 
 ---
@@ -182,58 +242,115 @@ backend/
 
 ### 3.1 Three-Layer Rendering Model
 
-The frontend has three independent rendering layers. They are deliberately isolated to avoid competing for the 16ms frame budget.
+The frontend has three independent rendering layers.
+
+**[corrected]** — the update triggers for the sensor-chart row and the robot-position
+claim below it were wrong. Full trace with file:line citations lives in
+`docs/INTERVIEW_HOTPATH.md`; summary here.
 
 | Layer | Technology | Update Trigger | State Path |
 |---|---|---|---|
-| 3D Factory Floor | Three.js (WebGL) | `requestAnimationFrame` (60fps) | `useRef` — bypasses React entirely |
-| Sensor Charts | ECharts (Canvas) | Zustand subscription, throttled 250ms | Zustand `machines[id].history` |
+| 3D Factory Floor | Three.js (WebGL) | `requestAnimationFrame` (60fps) | `useRef` for meshes; polls `store.getState()` every frame (not a subscription) |
+| Sensor Charts | ECharts (Canvas) | Zustand subscription, **no throttle** | Zustand `machines[id].history` |
 | Agent Panel + Alerts | React DOM | Zustand subscription, event-driven | Zustand `agentEvents`, `activeAlert` |
 
-**Critical design decision:** Robot positions update at 10Hz. Writing these to Zustand would trigger React re-renders 10 times/second, causing the entire component tree to re-reconcile. Instead, `useWebSocket` writes position updates directly to a `robotPosRef` (`useRef`), and the Three.js `requestAnimationFrame` loop reads from this ref. React is never involved in the hot path.
+> Old claim: *"Sensor Charts ... throttled 250ms"*. There is no throttle/debounce
+> anywhere in `apps/host-twin` (`grep -rn "throttle\|debounce" apps/host-twin` → 0
+> matches outside `node_modules`). The backend broadcasts `sensor_update` at a fixed
+> 10Hz (`apps/backend-sim/main.py:101`, `asyncio.sleep(0.1)`); the frontend applies each
+> one synchronously and replaces `machines[id].history` with a new array reference every
+> time (`apps/host-twin/store/factoryStore.ts:241-259`), so `useSensorChart`
+> (`apps/host-twin/hooks/useSensorChart.ts:4`) re-renders and ECharts calls `setOption`
+> at up to 10Hz, not 4Hz.
+
+**Critical design decision — robot positions [corrected]:**
+
+> Old claim: *"Instead, `useWebSocket` writes position updates directly to a
+> `robotPosRef` (`useRef`)... React is never involved in the hot path."*
+
+This is not what the code does today. What's actually true:
+
+1. `robotPosRef.current[id] = {x, y}` is written in the RAF-drain loop
+   (`apps/host-twin/hooks/useWebSocket.ts:149`), but that code path is **unreachable** —
+   `sensor_update` messages are intercepted in `onmessage` (`useWebSocket.ts:96-112`) and
+   applied directly to the Zustand store, so they never reach the queue this drain loop
+   reads from.
+2. `robotPosRef` is genuinely written once, at robot-mesh spawn time
+   (`apps/host-twin/hooks/useThreeScene.ts:322`), and read as a fallback target only when
+   a robot has no patrol waypoints (`useThreeScene.ts:354`) — which never happens in
+   practice, since every robot gets a hardcoded patrol (`DEFAULT_PATROLS`,
+   `useThreeScene.ts:20-24`) assigned the instant it spawns. Live robot movement on
+   screen comes from client-side waypoint interpolation, not from network position
+   updates.
+3. Robot positions from the backend **are written into Zustand**: `applySnapshot`
+   merges `snapshot.robots` into `state.robots` on every `sensor_update`
+   (`apps/host-twin/store/factoryStore.ts:257`), and `RobotState` includes `x`/`y`
+   (`packages/types/src/index.ts:32-37`) — so this is a real position write, not a
+   status-only one (see §3.4 correction below).
+4. The reason this doesn't cause 10Hz re-renders is that **no component selects
+   `state.robots`** anywhere in the app (`grep -rn "\.robots\b" apps/host-twin` finds
+   only the write site and unrelated payload variables) — not because the position
+   never reaches Zustand.
+
+Accurate one-line version for a whiteboard: *robot position updates are written into
+Zustand, but nothing subscribes to that slice, so they cause zero re-renders; the
+robots you see moving are driven by a separate client-side patrol animation, not by
+those writes.*
 
 ### 3.2 Data Flow
+
+**[corrected]** — the diagram showed a single queue that all message types pass
+through, with `sensor_update` handled inside `drain()`. The real split happens earlier,
+inside `onmessage` itself, and several message types (added later, for the detail
+panels and plugin system) were missing.
 
 ```
 WebSocket message arrives
         │
         ▼
-ws.onmessage → push to queueRef[]    ← never blocks, O(1)
+ws.onmessage(e)                                    [useWebSocket.ts:96]
         │
-        ▼
-requestAnimationFrame drain()
+   type === "sensor_update"? ────────────────────────────┐
+        │ no                                              │ yes
+        ▼                                                 ▼
+queueRef.current.push(msg)   ← O(1), never blocks   useFactoryStore.getState()
+        │                                              .applySnapshot(p)   ← synchronous,
+        ▼                                                 │                  immediate
+requestAnimationFrame drain()                             ▼
+        │                                          machines{} + robots{} merged into
+   queueRef.splice(0), for each msg:                Zustand (see §3.1 correction)
         │
-        ├── sensor_update
-        │     ├── robotPosRef.current[id] = {x, y}     ← Three.js reads this
-        │     ├── machineMeshesRef[id].material = ...   ← direct mesh update
-        │     └── store.applySnapshot()                 ← Zustand: history append
-        │
-        ├── robot_dispatch
-        │     └── store.setDispatchCommand()            ← Agent Panel
-        │
-        ├── agent_event
-        │     └── store.addAgentEvent()                 ← Agent Panel
-        │
-        └── alert
-              └── store.setActiveAlert()                ← AlertBanner
+        ├── agent_event      → store.addAgentEvent()
+        ├── alert            → store.setActiveAlert()
+        ├── robot_dispatch   → store.setDispatchCommand()
+        ├── machine_detail   → store.setMachineDetail()
+        ├── robot_path       → store.setRobotPath() + updatePathLine()/updateRobotPath()
+        ├── component_fault  → store.setComponentFault() + updateComponentFault() (direct mesh update)
+        └── plugin_error     → store.addBackendPluginError()
 ```
 
 ### 3.3 Entity Placement System
 
 Users can add machines and robots to the 3D canvas via a modal. The system enforces a limit of **5 entities per type** (press / cnc / conveyor / robot).
 
+**[corrected — addition]** since this section was written, a 5th entity type
+(`"custom"`, for user-supplied GLB/GLTF models, §9.1) was added and is **explicitly
+exempt** from the 5-per-type cap: `apps/host-twin/hooks/useAddEntityModal.ts:26` —
+`if (type !== "custom" && !canAdd(type)) return`. The rest of this section's claims
+about the original 4 types are still accurate.
+
 **Flow:**
 1. User clicks "+ 추가" in the Palette sidebar → `AddEntityModal` opens
-2. Modal shows 4 type cards (press / cnc / conveyor / robot) each with a `count / 5` badge
+2. Modal shows 4 capped type cards (press / cnc / conveyor / robot) each with a `count / 5` badge, plus an uncapped custom-model row (§9.1)
 3. Clicking a card → modal closes → `enterPlacementMode(type, id, label)` in the store
 4. User clicks the 3D canvas floor → `placeEntity()` adds the entity to `placedEntities`
 5. `useWebSocket` drain loop detects the change and sends `sync_entities` to the backend
 
-**ID generation:** `${type}-${Date.now()}` (e.g., `press-1749375234123`). Default entities retain their legacy IDs (`M1`–`M5`, `R1`–`R3`).
+**ID generation:** `${type}-${Date.now()}` (e.g., `press-1749375234123`). Default entities retain their legacy IDs (`M1`–`M5`, `R1`–`R3`). **Verified** — `apps/host-twin/hooks/useAddEntityModal.ts:32`.
 
-**Limit enforcement:** `placedEntities.filter(e => e.type === type).length >= 5` — computed at render time, no separate counter state.
+**Limit enforcement:** `placedEntities.filter(e => e.type === type).length >= 5` — computed at render time, no separate counter state. **Verified** — `MAX_PER_TYPE = 5` at `useAddEntityModal.ts:12`.
 
-**Detail panel routing:** `page.tsx` derives `isMachineSelected` / `isRobotSelected` from `placedEntities.find(e => e.id === selectedId)?.type` — never from ID prefix, so dynamic IDs route correctly.
+**Detail panel routing:** `page.tsx` derives `isMachineSelected` / `isRobotSelected` from `placedEntities.find(e => e.id === selectedId)?.type` — never from ID prefix, so dynamic IDs route correctly. **Verified** — `apps/host-twin/app/page.tsx:67-69`.
 
 ### 3.4 Zustand Store
 
@@ -241,7 +358,7 @@ Users can add machines and robots to the 3D canvas via a modal. The system enfor
 interface FactoryStore {
   // Sensor state (from backend)
   machines: Record<string, MachineState>         // includes .history ring buffer
-  robots: Record<string, RobotState>             // status only, not position
+  robots: Record<string, RobotState>             // ← [corrected] includes x/y/heading, not status-only
   agentEvents: AgentEvent[]
   activeAlert: Alert | null
   dispatchCommand: DispatchCommand | null
@@ -258,11 +375,21 @@ interface FactoryStore {
 }
 ```
 
-`MachineState.history` is a `[ts, vibration, temperature, current][]` ring buffer capped at 300 points (30 seconds at 10Hz).
+**[corrected]** — old comment on `robots` read `// status only, not position`. `RobotState`
+is `{ x, y, heading, status }` (`packages/types/src/index.ts:32-37`) — position included.
+This is the field §3.1's correction is about.
 
-### 3.4 Three.js Memory Management
+> **Note:** this interface sketch predates a large amount of store growth (demo mode,
+> dashboard config, computed metrics, rules, work orders, layout config v2, plugin
+> panels, backend plugin errors, entity scales, etc. — see
+> `apps/host-twin/store/factoryStore.ts` for the current ~30-field shape). Treat this
+> block as illustrative of the original sensor/placement/detail slices, not exhaustive.
 
-**Geometry and material cache** — every `THREE.BufferGeometry` and `THREE.Material` is created exactly once and stored in a module-level `Map`. All machine and robot meshes share geometry instances via the cache.
+`MachineState.history` is a `[ts, vibration, temperature, current][]` ring buffer capped at 300 points (30 seconds at 10Hz). **Verified** — `HISTORY_MAX = 300` at `factoryStore.ts:13`, pushed every `applySnapshot` call which fires at the backend's 10Hz tick rate.
+
+### 3.5 Three.js Memory Management
+
+**Geometry and material cache** — every `THREE.BufferGeometry` and `THREE.Material` is created exactly once and stored in a module-level `Map`. All machine and robot meshes share geometry instances via the cache. **Verified** — `apps/host-twin/lib/threeHelpers.ts:5-16`.
 
 ```
 geoCache: Map<"machine" | "robot", THREE.BufferGeometry>
@@ -272,39 +399,43 @@ matCache: Map<"machine_normal" | "machine_degraded" | "machine_fault" | "robot",
 **Dispose on unmount** — `disposeScene()` is called in the `useEffect` cleanup:
 1. `scene.traverse()` → `geometry.dispose()` + `material.dispose()` on all meshes
 2. `renderer.dispose()`
-3. `renderer.forceContextLoss()` — releases the WebGL context to the OS
 
-**Why `forceContextLoss()`?** Browsers limit the number of active WebGL contexts per page (typically 8–16). Without explicit context loss, React StrictMode's double-invocation or hot-reload can exhaust the limit.
+**[corrected — claim removed]** the original third step, `renderer.forceContextLoss()`,
+and the accompanying "why" paragraph about WebGL context-limit exhaustion, do not exist
+in code. `disposeScene()`'s full body is exactly the two steps above
+(`apps/host-twin/lib/threeHelpers.ts:26-35`); `forceContextLoss` does not appear
+anywhere in `apps/host-twin` source (only in the `three` package's own `.d.ts` types).
+If this protection is still wanted, it needs to be added — right now it isn't there.
 
-### 3.5 File Structure
+### 3.6 File Structure
+
+**[corrected]** — path prefix (`frontend/` → `apps/host-twin/`) and the component/hook
+list, which predates most of the plugin system, layout manager, and detail panels.
 
 ```
-frontend/
+apps/host-twin/
 ├── app/
 │   ├── layout.tsx             # Root layout, Tailwind
 │   └── page.tsx               # Layout shell; derives panel routing from entity type (not ID prefix)
-├── components/
-│   ├── FactoryCanvas.tsx      # Renders <canvas>, receives canvasRef as prop
-│   ├── Palette.tsx            # Sidebar: dynamic entity list from placedEntities + "+ 추가" button
-│   ├── AddEntityModal.tsx     # Type-picker modal (2×2 grid, 5-per-type limit)
-│   ├── MachineDetailPanel.tsx # Wear bars + thermal heatmap (ECharts)
-│   ├── RobotDetailPanel.tsx   # Robot path + patrol waypoints
-│   ├── SensorChart.tsx        # ECharts line chart, one per placed machine
-│   ├── AgentPanel.tsx         # Agent chain status + RICE report display
-│   ├── AlertBanner.tsx        # Alert overlay
-│   ├── AlertHistory.tsx       # Past alert log
-│   └── ToastContainer.tsx     # Toast notification stack
-├── hooks/
-│   ├── useWebSocket.ts        # WS connection, message queue, RAF drain
-│   │                          # sends sync_entities on open + on placedEntities change
-│   └── useThreeScene.ts       # Three.js init, animate loop, dispose
+├── components/                # FactoryCanvas, Palette, AddEntityModal, MachineDetailPanel,
+│                               # RobotDetailPanel, SensorChart, AgentPanel, AlertBanner,
+│                               # AlertHistory, ToastContainer, PluginInspectorPanel,
+│                               # RuleEditorPanel, LayoutManager, MesReroutingViewer,
+│                               # MesOrderBadge, FormulaEditor, BaseECharts, EntityCard,
+│                               # DashboardErrorBoundary (21 files total)
+├── hooks/                      # useWebSocket, useThreeScene, useSimulator, useConfigSync,
+│                               # useRuleEngine, useSensorChart, useAddEntityModal,
+│                               # useMachineDetail, useRobotDetail, usePalette (10 files)
+├── plugins/                    # bundled example frontend plugins (alertLogPlugin,
+│                               # demoControllerPlugin, helloPanelPlugin, sensorChartPlugin,
+│                               # sessionRecorderPlugin) — see docs/superpowers/specs, plugin platform
 ├── store/
-│   └── factoryStore.ts        # Zustand store: sensor state + placement system + detail data
-├── lib/
-│   ├── types.ts               # Shared TypeScript interfaces (mirrors backend models)
-│   └── threeHelpers.ts        # Geometry cache, material cache, disposeScene
-└── __tests__/
-    └── factoryStore.test.ts
+│   └── factoryStore.ts        # Zustand store: sensor state + placement + detail + rules + layout + plugins
+├── lib/                        # configSerialization, formulaEngine, pluginBootstrap, plugins,
+│                               # sdfRecording, threeHelpers, types
+├── workers/
+│   └── sdfRecordingParser.worker.ts
+└── __tests__/                  # 16 vitest files
 ```
 
 ---
@@ -314,6 +445,9 @@ frontend/
 The WebSocket connection is bidirectional. Messages are JSON with a `type` + `payload` envelope.
 
 **Backend → Frontend:**
+
+**[corrected]** — `plugin_error` (added with the plugin platform) was missing from this union.
+
 ```typescript
 type WSMessage =
   | { type: "sensor_update";    payload: SensorSnapshot }
@@ -323,7 +457,9 @@ type WSMessage =
   | { type: "machine_detail";   payload: MachineDetail }
   | { type: "robot_path";       payload: RobotPathDetail }
   | { type: "component_fault";  payload: ComponentFaultMap }
+  | { type: "plugin_error";     payload: PluginErrorEvent }   // ← added
 ```
+(Matches `packages/types/src/index.ts:124-132` exactly.)
 
 **Frontend → Backend:**
 ```typescript
@@ -336,6 +472,7 @@ type WSMessage =
 { type: "subscribe_detail";   payload: { entityId: string } }
 { type: "unsubscribe_detail"; payload: { entityId: string } }
 ```
+**Verified** — matches `ws_gateway.py:28-33` and `useWebSocket.ts:7-19`.
 
 ### SensorSnapshot
 ```typescript
@@ -345,7 +482,7 @@ type WSMessage =
     vibration: number                           // Hz
     temperature: number                         // °C
     current: number                             // A
-    status: "normal" | "degraded" | "fault"
+    status: "normal" | "degraded" | "fault" | "offline"   // ← "offline" added
   }>
   robots: Record<string, {
     x: number                                   // 0–20 grid units
@@ -355,6 +492,7 @@ type WSMessage =
   }>
 }
 ```
+**[corrected — minor]** `MachineStatus` also includes `"offline"` (`packages/types/src/index.ts:19`), not just the 3 values previously listed. Everything else in this block matches `SensorSnapshot`/`RobotState` exactly.
 
 ### DispatchCommand
 ```typescript
@@ -365,6 +503,7 @@ type WSMessage =
   estimatedArrival: number                      // seconds
 }
 ```
+**Verified** — matches `packages/types/src/index.ts:46-51`.
 
 ### AgentEvent
 ```typescript
@@ -375,6 +514,7 @@ type WSMessage =
   ts: number
 }
 ```
+**Verified** — matches `packages/types/src/index.ts:39-44`.
 
 ---
 
@@ -382,29 +522,39 @@ type WSMessage =
 
 ### 5.1 Agent Design Principles
 
-- Each agent is a **stateless async function**: receives input data + Anthropic client, returns structured output
-- All agents use the same model: `claude-sonnet-4-6`
-- All agents have a **10-second timeout** with a typed fallback return on failure
-- Responses are extracted with **regex JSON parsing** — handles Claude wrapping JSON in explanation text
-- No agent frameworks (LangChain, etc.) — plain Python + `anthropic` SDK
+- Each agent is a **stateless async function**: receives input data + Anthropic client, returns structured output — **Verified**.
+- All agents use the same model: `claude-sonnet-4-6` — **Verified**, `agent_a.py:46`, `agent_b.py:62`, `agent_c.py:65`.
+- **[corrected]** All agents have a **60-second timeout** with a typed fallback return on failure.
+  > Old claim: *"10-second timeout"*. All three agents use `async with asyncio.timeout(60):`
+  > (`agent_a.py:43`, `agent_b.py:59`, `agent_c.py:62`) — 60 seconds, not 10. This also
+  > invalidates the "exactly our Claude API timeout budget" reasoning in §8's Next.js
+  > rationale — see that section's correction.
+- Responses are extracted with **regex JSON parsing** — handles Claude wrapping JSON in explanation text — **Verified**, `re.search(r'\{...\}', text, re.DOTALL)` + `json.loads()` in all three `parse_agent_*_response` functions.
+- No agent frameworks (LangChain, etc.) — plain Python + `anthropic` SDK — **Verified**, `pyproject.toml` dependencies list only `anthropic`, no agent framework.
 
 ### 5.2 Agent A — Diagnostic
 
-**Input:** Machine ID + 30-second sensor history (ts, vibration, temperature, current per tick)  
-**Output:** `AnomalyReport { severity, classification, affected_components, confidence }`  
+**Input:** Machine ID + 30-second sensor history (ts, vibration, temperature, current per tick)
+**Output:** `AnomalyReport { severity, classification, affected_components, confidence }`
 **Prompt strategy:** Provide compact sensor JSON array, ask for classification in structured JSON. Model is instructed to return only JSON.
+
+**Verified** — matches `agent_a.py:31-40` prompt text and `AnomalyReport` dataclass almost verbatim.
 
 ### 5.3 Agent B — Routing
 
-**Input:** Agent A report + current robot positions and statuses  
-**Output:** `DispatchPlan { robotId, path: [[x,y]...], eta_seconds }`  
+**Input:** Agent A report + current robot positions and statuses
+**Output:** `DispatchPlan { robotId, path: [[x,y]...], eta_seconds }`
 **Prompt strategy:** Describe the 20×20 grid, list idle robots with coordinates, ask for nearest-robot selection and 3–5 waypoint path.
+
+**Verified** — matches `agent_b.py:32-56` exactly, including the "20x20 units" grid description and "3-5 waypoints" instruction.
 
 ### 5.4 Agent C — Decision (RICE)
 
-**Input:** Agent A report + Agent B dispatch plan  
-**Output:** `{ recommendation, rice_scores: { immediate, scheduled, bypass }, rationale }`  
+**Input:** Agent A report + Agent B dispatch plan
+**Output:** `{ recommendation, rice_scores: { immediate, scheduled, bypass }, rationale }`
 **Prompt strategy:** Provide RICE formula definition in prompt. Give fault context and ETA. Ask for three-option comparison with scores and final recommendation.
+
+**Verified** — matches `agent_c.py:39-59` exactly, including the `reach * impact * confidence / effort` formula and the three named options.
 
 ### 5.5 Chain Execution
 
@@ -415,7 +565,12 @@ async def _run_chain(machine_id: str):
     rice     = await run_agent_c(machine_id, report, dispatch, client)
 ```
 
-The chain runs as `asyncio.create_task()` — the simulation loop and WebSocket broadcast are never blocked regardless of Claude API latency.
+**Verified as an illustrative simplification** — actual `orchestrator.py:56-109` also
+interleaves `alert`/`agent_event`/`component_fault`/`robot_dispatch` broadcasts between
+these three calls (§2.6), which this snippet omits by design (it's showing only the
+data dependency chain).
+
+The chain runs as `asyncio.create_task()` — the simulation loop and WebSocket broadcast are never blocked regardless of Claude API latency. **Verified** — `orchestrator.py:27`.
 
 ---
 
@@ -433,6 +588,7 @@ Internet
             ANTHROPIC_API_KEY (env var)
             /health ← pinged every 5min by UptimeRobot
 ```
+**Verified** — `vercel.json` and `railway.toml` both present at repo root; `NEXT_PUBLIC_WS_URL` read at `apps/host-twin/hooks/useWebSocket.ts:26`; `ANTHROPIC_API_KEY` read at `apps/backend-sim/agents/orchestrator.py:18`.
 
 ### Environment Variables
 
@@ -443,19 +599,35 @@ Internet
 
 ### Keep-Alive Strategy
 
-Railway free tier suspends inactive services after ~10 minutes. UptimeRobot (free plan) pings `GET /health` every 5 minutes. FastAPI's `/health` handler returns instantly (`{"status":"ok","clients":<n>}`) — no DB query, no side effects.
+Railway free tier suspends inactive services after ~10 minutes. UptimeRobot (free plan) pings `GET /health` every 5 minutes.
+
+**[unverifiable from code]** — Railway's exact suspend threshold and whether an
+UptimeRobot monitor is actually configured are external-platform/service facts not
+present anywhere in this repo (only referenced in this doc and the original planning
+docs). Take this paragraph as stated intent, not a verified fact.
+
+**[corrected — response shape]** FastAPI's `/health` handler returns instantly, with
+more fields than previously documented:
+```json
+{"status": "ok", "clients": 2, "pid": 41232, "gateway_id": 139921, "started_at": "2026-08-07 08:00:00"}
+```
+`pid`/`gateway_id`/`started_at` were added later to detect stale reload workers (see
+`apps/backend-sim/main.py:160-169`) — no DB query, no side effects either way.
 
 ---
 
 ## 7. Performance Characteristics
 
+**[corrected]** — every "Solution" cell in this table needed a correction except the
+Three.js cache/dispose row. Re-verified line by line; see §3.1/§3.5 for full detail.
+
 | Concern | Solution | Expected Result |
 |---|---|---|
-| 10Hz WebSocket → React re-renders | RAF drain queue + robotPosRef bypass | Zero React re-renders from position updates |
-| ECharts redraw at 10Hz | Throttle to 4Hz (250ms gate) | 4 ECharts redraws/sec, invisible to human eye |
-| Three.js GPU memory over 24h | Geometry/material cache + dispose on unmount | Memory stable; no accumulation |
-| Claude API latency (3–8s/call) | Non-blocking asyncio.create_task + streaming agent status | Sensor stream uninterrupted; UI shows live progress |
-| WebSocket burst (reconnect) | Queue absorbs burst; drained on next frame | No message loss, no jank |
+| 10Hz WebSocket → React re-renders | **[corrected]** Not a `robotPosRef` bypass — `sensor_update` skips the RAF queue entirely (handled synchronously in `onmessage`) and *is* written into Zustand `state.robots`. Zero re-renders happen only because no component selects that slice (§3.1). | Zero React re-renders from position updates — **outcome verified true, mechanism was wrong** |
+| ECharts redraw at 10Hz | **[corrected]** No throttle exists in the codebase (`grep` for `throttle`/`debounce` in `apps/host-twin` → 0 matches). Every `sensor_update` triggers `setOption`. | Up to 10 ECharts redraws/sec — **not** 4/sec |
+| Three.js GPU memory over 24h | Geometry/material cache + dispose on unmount | Memory stable; no accumulation — **verified** (cache + 2-step dispose confirmed in §3.5; the previously-claimed `forceContextLoss()` step doesn't exist, so treat context-limit protection specifically as unimplemented, not this row's core claim) |
+| Claude API latency (3–8s/call) | Non-blocking `asyncio.create_task` + streaming agent status | Sensor stream uninterrupted; UI shows live progress — **mechanism verified** (`orchestrator.py:27`); the "3–8s/call" figure itself is **[unverifiable from code]**, it depends on live Claude API response time, and the configured timeout is actually 60s (§5.1), not tuned to this range |
+| WebSocket burst (reconnect) | **[corrected]** The RAF queue only buffers non-`sensor_update` message types (`agent_event`, `alert`, `robot_path`, etc.) — `sensor_update`, the dominant traffic type, is applied synchronously in `onmessage` and never queued. | No message loss for queued types; sensor bursts are absorbed by synchronous store writes instead of a queue |
 
 ---
 
@@ -464,23 +636,49 @@ Railway free tier suspends inactive services after ~10 minutes. UptimeRobot (fre
 ### Why EventBus over direct function calls?
 The simulation loop needs to notify both the WebSocket gateway (fast path) and the agent orchestrator (slow path, may be blocked on Claude API) simultaneously. The EventBus gives each subscriber its own queue, so the slow subscriber never blocks the fast one.
 
+**[corrected — nuance]** in practice today, the "fast path" subscriber (`broadcast_loop`) no longer does any forwarding (§2.2) — `simulation_loop` broadcasts directly. The EventBus's real remaining value is decoupling the orchestrator (the genuinely slow, Claude-API-bound subscriber) from the broadcast path, which is still a correct and useful reason to keep it; the WS-gateway half of the original rationale is now moot.
+
 ### Why refs for robot positions instead of Zustand?
-Zustand triggers React reconciliation on every state write. At 10Hz with 3 robots, that's 30 potential re-renders/second. The Three.js `requestAnimationFrame` loop runs independently of React — reading from a ref is zero-cost.
+**[corrected]** This section previously argued that writing robot positions to Zustand
+would cause 30 re-renders/sec, and that a `useRef` avoids this entirely. The current
+code doesn't avoid the Zustand write — it does write positions into `state.robots` on
+every tick (§3.1) — and still achieves zero re-renders, but for a different reason:
+nothing subscribes to that slice. The `useRef` (`robotPosRef`) mechanism this section
+describes exists in the code but is not what's preventing the re-renders; see §3.1 for
+the accurate mechanism. If the original ref-based design is still wanted, `robotPosRef`
+would need to be reconnected in the live message path (`useWebSocket.ts:149` is
+currently dead code) and something would need to stop `applySnapshot` from merging
+`robots` into the store, or accept the current (also zero-re-render, differently
+achieved) behavior as-is.
 
 ### Why separate FastAPI backend instead of Next.js API routes?
-Next.js Vercel deployment has a 10-second execution limit on serverless functions, which is exactly our Claude API timeout budget. A persistent FastAPI process on Railway has no such limit, can maintain WebSocket connections indefinitely, and runs the asyncio simulation loop continuously.
+Next.js Vercel deployment has a 10-second execution limit on serverless functions.
+**[corrected]** The original phrase *"which is exactly our Claude API timeout budget"*
+no longer holds — the agents' actual configured timeout is 60 seconds (§5.1), well past
+Vercel's 10s serverless limit. The rest of the rationale stands independently: a
+persistent FastAPI process on Railway has no such limit, can maintain WebSocket
+connections indefinitely, and runs the asyncio simulation loop continuously — none of
+that depends on the specific timeout number matching.
 
 ### Why `claude-sonnet-4-6` over Opus?
 Sonnet provides sufficient reasoning quality for structured JSON extraction tasks (fault classification, coordinate routing, RICE scoring) at significantly lower latency and cost. Opus would add latency without meaningful improvement in output quality for these constrained, well-prompted tasks.
 
+**[unverifiable from code]** — this is a subjective quality/cost tradeoff judgment, not something a repo can confirm or refute. The model name itself is verified correct (§5.1).
+
 ### Why sync_entities instead of individual add/remove messages?
 A full-state sync on every change is simpler to reason about than incremental add/remove: the backend always arrives at the correct state regardless of message ordering or missed events. The payload is small (≤20 entities), so the overhead is negligible. The frontend sends it on WS open (handles reconnect) and whenever `placedEntities` changes (detected in the RAF drain loop via JSON key comparison).
 
+**Verified** — `useWebSocket.ts:123-128` does exactly this JSON-string comparison inside `drain()`.
+
 ### Why entity registry in WebSocketGateway instead of ID-prefix convention?
-Dynamic entity IDs (`press-1749375234123`, `robot-1749375234456`) have no M/R prefix. Hardcoding prefix checks creates a permanent coupling between ID format and routing logic. The registry is populated by `sync_entities` and provides an explicit `category` lookup, making the format of entity IDs irrelevant to backend routing.
+Dynamic entity IDs (`press-1749375234123`, `robot-1749375234456`) have no M/R prefix. Hardcoding prefix checks creates a permanent coupling between ID format and routing logic. The registry is populated by `sync_entities` and provides an explicit `category` lookup.
+
+**[corrected — nuance]** as noted in §2.5, the prefix check (`startswith("M")`/`startswith("R")`) is still present in `get_entity_category()` as an explicit fallback for entities not yet covered by a `sync_entities` call — it wasn't fully removed, just demoted to a fallback.
 
 ### Why derive isMachineSelected from placedEntities type instead of ID prefix?
 Same reason as entity registry — the frontend must not encode business logic in ID string patterns. `placedEntities.find(e => e.id === selectedId)?.type` is always accurate regardless of how the ID was generated.
+
+**Verified** — `apps/host-twin/app/page.tsx:67-69`.
 
 ---
 
@@ -498,28 +696,28 @@ AddEntityModal (drop / URL) → enterPlacementMode(type, id, label, modelUrl)
         → useThreeScene animate loop: loadGLTFModel(modelUrl, id)
 ```
 
-- **Loader:** `loadGLTFModel()` in `threeHelpers.ts` wraps `GLTFLoader`, auto-scales to a 2-unit bounding box, floor-aligns, and **caches parsed scenes by URL** (clones on reuse).
-- **Async race guard:** `gltfLoadingRef` (a `Set<entityId>`) prevents the animate loop from issuing duplicate loads for the same entity while a load is in flight.
-- **Gizmo binding:** Custom groups carry `userData.entityId`, so the existing `TransformControls` + grid-snap (`snapToGrid`) path attaches to them unchanged — scale/rotation/position editing works identically to built-in machines.
-- **Memory:** Custom GLTF geometry/materials are **unique per load**, so on entity removal the loop calls `disposeGLTFModel()`. Built-in machines use cached shared geometry and are deliberately **not** disposed on removal.
+- **Loader:** `loadGLTFModel()` in `threeHelpers.ts` wraps `GLTFLoader`, auto-scales to a 2-unit bounding box, floor-aligns, and **caches parsed scenes by URL** (clones on reuse). **Verified.**
+- **Async race guard:** `gltfLoadingRef` (a `Set<entityId>`) prevents the animate loop from issuing duplicate loads for the same entity while a load is in flight. **Verified.**
+- **Gizmo binding:** Custom groups carry `userData.entityId`, so the existing `TransformControls` + grid-snap (`snapToGrid`) path attaches to them unchanged.
+- **Memory:** Custom GLTF geometry/materials are **unique per load**, so on entity removal the loop calls `disposeGLTFModel()`. Built-in machines use cached shared geometry and are deliberately **not** disposed on removal. **Verified.**
 
 Storage is browser-memory only (ObjectURL / external URL) — no backend file store. Custom entities receive no MES WorkOrder (the frontend store excludes `type === "custom"` from work-order creation).
 
-**Backend entity-sync mapping (deliberate):** `useWebSocket.buildSyncPayload` maps every non-robot entity — including `custom` — to `category: "machine"` in the `sync_entities` payload. The backend therefore registers custom models as machines and streams sensor/detail data for them, which keeps `SensorChart` and `MachineDetailPanel` consistent in online mode. **No backend change is required for custom models**, and changing the category to a new `"custom"` value would *break* detail streaming: the gateway's `if/elif` only accepts `machine`/`robot`, so a `custom` category would be dropped, leaving `get_entity_category()` to return `None` (custom IDs have no `M`/`R` prefix) and the detail panel empty. Treating a decorative model as a pure non-sensing prop would be a separate, intentional frontend+backend change, not a bug fix.
+**Backend entity-sync mapping (deliberate):** `useWebSocket.buildSyncPayload` maps every non-robot entity — including `custom` — to `category: "machine"` in the `sync_entities` payload. **Verified** — `useWebSocket.ts:13`, `e.type === "robot" ? "robot" : "machine"`.
 
 ### 9.2 Draggable Grid Layout Manager (react-grid-layout v2)
 
 `LayoutPanel` moved from CSS-Grid span strings (`col: "1 / 3"`) to **integer coordinates** (`x, y, w, h`). `LayoutConfig.version` is bumped to `2`.
 
-- **Library:** `react-grid-layout@2.x` — a full rewrite. The deprecated `WidthProvider` HOC is **not** used; width comes from the `useContainerWidth()` hook (ResizeObserver-based), consistent with the project's existing ResizeObserver patterns. Behavior is configured via `dragConfig`/`resizeConfig` objects and `compactor={verticalCompactor}` (not v1 flat props).
+- **Library:** `react-grid-layout@2.x` — a full rewrite. The deprecated `WidthProvider` HOC is **not** used; width comes from the `useContainerWidth()` hook (ResizeObserver-based). Behavior is configured via `dragConfig`/`resizeConfig` objects and `compactor={verticalCompactor}` (not v1 flat props). **Verified** — `apps/host-twin/components/LayoutManager.tsx:7,84,99,141-144`.
 - **Persistence:** Drag/resize commits flow through `setLayoutConfig` → serialized into `dashboardConfig` → URL/localStorage (§9.3). Editing is gated by `editingLayout`; panels are `static` when not editing.
 - **Migration:** `importConfig` detects `layoutConfig.version !== 2` and resets to the v2 default layout, so legacy share-links degrade gracefully instead of crashing.
-- **Edit-mode visual aids:** While `editingLayout` is on, each panel renders (a) a **dashed blue border + faint tint** outlining the cell its extent occupies, and (b) a **`w×h` grid-size badge** in the drag handle (e.g. `2×4`), updated live from `layoutConfig` as the panel is resized. Both disappear when editing is off.
-- **3D canvas cell-fill:** `FactoryCanvas` uses `h-full` (with a `240px` min-height floor) instead of a fixed `clamp()` height, so the 3D viewport exactly fills its grid cell at any size. `FactoryCanvas`'s `ResizeObserver` resizes the WebGL renderer to match, so resizing the layout panel reflows the 3D view without distortion.
+- **Edit-mode visual aids:** dashed blue border + tint on the occupied cell, plus a `w×h` grid-size badge in the drag handle, both live-updated and hidden outside edit mode.
+- **3D canvas cell-fill:** `FactoryCanvas` uses `h-full` (with a `240px` min-height floor) instead of a fixed `clamp()` height, with its own `ResizeObserver` keeping the WebGL renderer in sync.
 
 ### 9.3 Defensive URL Serialization
 
-Custom models + free layout can inflate the config JSON. `lib/configSerialization.ts` (a pure, unit-tested module extracted from `useConfigSync`) guards the URL sync:
+Custom models + free layout can inflate the config JSON. `lib/configSerialization.ts` guards the URL sync:
 
 ```
 exportConfig() → lz.compressToEncodedURIComponent → decideSyncStrategy(compressed)
@@ -528,4 +726,4 @@ exportConfig() → lz.compressToEncodedURIComponent → decideSyncStrategy(compr
                          + delete ?config= + warning Toast
 ```
 
-`URL_SAFE_LENGTH = 4000` is a conservative floor under common browser/server URI limits. On load, `applyURLConfig` restores from the URL param first, then falls back to localStorage. The strategy decision is a pure function (`decideSyncStrategy`), so it is fully testable without a DOM.
+**Verified** — `URL_SAFE_LENGTH = 4000` at `apps/host-twin/lib/configSerialization.ts:12`. On load, `applyURLConfig` restores from the URL param first, then falls back to localStorage. The strategy decision is a pure function (`decideSyncStrategy`), fully unit-testable without a DOM.
