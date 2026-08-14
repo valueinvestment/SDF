@@ -48,6 +48,9 @@ export function PluginInspectorPanel({
   const [dragOver, setDragOver] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [guideStatus, setGuideStatus] = useState<
+    { kind: "idle" } | { kind: "loading" } | { kind: "success"; message: string } | { kind: "error"; message: string }
+  >({ kind: "idle" })
 
   const active = snapshot.summaries.filter(isActive)
   const rejected = snapshot.summaries.filter(isRejected)
@@ -80,6 +83,17 @@ export function PluginInspectorPanel({
     if (file) handleFileUpload(file)
   }
 
+  const handleOneClickLoad = useCallback(async () => {
+    setGuideStatus({ kind: "loading" })
+    try {
+      await loadPluginFromURL(registry, "/plugins/temperature-guardian-plugin.js", pluginContext)
+      refresh()
+      setGuideStatus({ kind: "success", message: "예제 플러그인을 성공적으로 삽입했습니다." })
+    } catch (err) {
+      setGuideStatus({ kind: "error", message: err instanceof Error ? err.message : "예제 플러그인 로드 실패" })
+    }
+  }, [registry, pluginContext, refresh])
+
   return (
     <div className="bg-gray-900 rounded-xl p-4 space-y-3">
       <div className="flex items-center justify-between">
@@ -90,6 +104,43 @@ export function PluginInspectorPanel({
         >
           새로고침
         </button>
+      </div>
+
+      <div className="space-y-2 border-b border-gray-800 pb-3">
+        <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">플러그인 구조 가이드</h3>
+        <p className="text-[11px] text-gray-500">
+          플러그인은 두 가지 경로로 이 대시보드에 들어옵니다 — 빌드에 포함되는 정적 등록과,
+          지금 이 화면에서 바로 실행되는 동적 삽입입니다.
+        </p>
+        <div className="space-y-1">
+          <p className="text-[11px] text-gray-400 font-medium">① 정적 등록 — 빌드에 포함</p>
+          <code className="block text-[10px] font-mono bg-gray-950 text-emerald-400 rounded px-2 py-1">
+            pnpm create-plugin &lt;name&gt;
+          </code>
+          <p className="text-[11px] text-gray-600">
+            apps/host-twin/plugins/에 파일 생성 + lib/plugins.ts에 자동 등록. dev 서버는 Fast
+            Refresh로 즉시 반영되고, 배포본은 재빌드가 필요합니다.
+          </p>
+        </div>
+        <div className="space-y-1.5">
+          <p className="text-[11px] text-gray-400 font-medium">② 동적 삽입 — 런타임, 리빌드 불필요</p>
+          <p className="text-[11px] text-gray-600">
+            아래 버튼을 누르면 예제 플러그인(온도 감시 패널)을 지금 이 세션에 즉시 로드합니다 —
+            서버 재시작이나 재배포 없이, &ldquo;플러그인 업로드&rdquo; 영역에 .js 파일을 직접
+            드래그한 것과 동일한 경로(loadPluginFromURL)를 탑니다.
+          </p>
+          <button
+            onClick={handleOneClickLoad}
+            disabled={guideStatus.kind === "loading"}
+            className="text-[11px] px-3 py-1.5 rounded bg-emerald-900/40 text-emerald-300 border border-emerald-800 hover:border-emerald-600 disabled:opacity-50"
+          >
+            {guideStatus.kind === "loading" ? "로드 중..." : "예제 플러그인 원클릭 삽입"}
+          </button>
+          {guideStatus.kind === "success" && (
+            <p className="text-[11px] text-emerald-400">{guideStatus.message}</p>
+          )}
+          {guideStatus.kind === "error" && <p className="text-[11px] text-red-400">{guideStatus.message}</p>}
+        </div>
       </div>
 
       {active.length === 0 && rejected.length === 0 && (

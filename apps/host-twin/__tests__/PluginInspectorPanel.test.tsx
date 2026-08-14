@@ -182,4 +182,47 @@ describe("PluginInspectorPanel", () => {
       expect(screen.getByText("Dyn2")).toBeInTheDocument()
     })
   })
+
+  it("shows a guide section explaining static vs dynamic plugin registration", () => {
+    const registry = new PluginRegistry()
+    render(<PluginInspectorPanel registry={registry} pluginContext={createPluginContext(registry, makeBindings())} />)
+    expect(screen.getByText("플러그인 구조 가이드")).toBeInTheDocument()
+    expect(screen.getByText("pnpm create-plugin <name>")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "예제 플러그인 원클릭 삽입" })).toBeInTheDocument()
+  })
+
+  it("loads the bundled example plugin via the one-click guide button", async () => {
+    const registry = new PluginRegistry()
+    const ctx = createPluginContext(registry, makeBindings())
+    vi.mocked(loadPluginFromURL).mockImplementation(async () => {
+      registry.register({
+        id: "example-temperature-guardian",
+        name: "Example: Temperature Guardian",
+        version: "0.1.0",
+        activate: () => {},
+      })
+    })
+
+    render(<PluginInspectorPanel registry={registry} pluginContext={ctx} />)
+    fireEvent.click(screen.getByRole("button", { name: "예제 플러그인 원클릭 삽입" }))
+
+    await waitFor(() => {
+      expect(screen.getByText("Example: Temperature Guardian")).toBeInTheDocument()
+    })
+    expect(loadPluginFromURL).toHaveBeenCalledWith(registry, "/plugins/temperature-guardian-plugin.js", ctx)
+    expect(screen.getByText("예제 플러그인을 성공적으로 삽입했습니다.")).toBeInTheDocument()
+  })
+
+  it("shows an inline error when the one-click guide load fails", async () => {
+    const registry = new PluginRegistry()
+    const ctx = createPluginContext(registry, makeBindings())
+    vi.mocked(loadPluginFromURL).mockRejectedValueOnce(new Error("network fail"))
+
+    render(<PluginInspectorPanel registry={registry} pluginContext={ctx} />)
+    fireEvent.click(screen.getByRole("button", { name: "예제 플러그인 원클릭 삽입" }))
+
+    await waitFor(() => {
+      expect(screen.getByText("network fail")).toBeInTheDocument()
+    })
+  })
 })

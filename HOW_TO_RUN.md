@@ -129,6 +129,8 @@ Generates `apps/host-twin/plugins/temperatureAlertPlugin.tsx` (+ a smoke test in
 2. Open the Plugin Inspector panel and drag a `.js` file onto the upload zone — try `examples/plugins/machine-counter-plugin.js`.
 3. The file loads via native browser `import()` with zero rebuild. It must `export default` a plain `{id, name, version, activate}` object and cannot use bare-specifier imports (no bundler involved) — see `CONTRIBUTING.md` for the full contract.
 
+**Fastest way to see it work — one-click, no file picker needed:** the Inspector's own "플러그인 구조 가이드" (plugin structure guide) section, right below its header, has a button that loads a bundled example (`apps/host-twin/public/plugins/temperature-guardian-plugin.js`, a live temperature-status panel reacting to the real sensor stream) via the exact same `loadPluginFromURL` call the drag-and-drop path uses — just with a fetch of a static URL instead of a blob URL from a picked file. That file lives under `public/` specifically so the same relative path (`/plugins/temperature-guardian-plugin.js`) resolves on both `localhost:3000` and a deployed Vercel URL with dev tools enabled (see "Dev Mode로 배포하기" below). Full walkthrough script (talking points, expected screenshots, anticipated questions): `docs/INTERVIEW_PLUGIN_DEMO.md`.
+
 ### ③ Backend static registration
 
 Implement the `Collector` (per-machine data collection, own polling cadence) or `PipelineStage` (per-tick state transform) protocol from `apps/backend-sim/plugins/contracts.py`, then add an instance to `apps/backend-sim/plugins/installed.py`'s `build_installed_collectors()` / `installed_pipeline_stages`. Requires a backend restart to take effect.
