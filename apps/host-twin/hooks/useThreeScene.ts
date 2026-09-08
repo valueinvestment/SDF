@@ -9,6 +9,7 @@ import {
   disposeScene, loadGLTFModel, disposeGLTFModel,
 } from "@/lib/threeHelpers"
 import { useFactoryStore } from "@/store/factoryStore"
+import { createFpsSampler, type FpsSampler } from "@/lib/fpsSampler"
 import type { MachineType, EntityScale } from "@sdf/types"
 
 /** 그리드 스냅: 값을 unit 단위로 반올림 */
@@ -47,6 +48,8 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
   const sceneRef = useRef<THREE.Scene | null>(null)
   const robotWaypointsRef = useRef<Record<string, RobotWaypoints>>({})
   const gltfLoadingRef = useRef<Set<string>>(new Set())
+  const fpsSamplerRef = useRef<FpsSampler | null>(null)
+  if (fpsSamplerRef.current === null) fpsSamplerRef.current = createFpsSampler()
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -306,8 +309,9 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
       const clock = new THREE.Clock()
       const ROBOT_SPEED = 0.5 // units per second — 1 grid per 2 seconds
 
-      const animate = () => {
+      const animate = (timestamp: number) => {
         rafId = requestAnimationFrame(animate)
+        fpsSamplerRef.current!.sample(timestamp, document.hidden)
         const delta = clock.getDelta()
         controls.update()
 
@@ -419,7 +423,7 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
 
         renderer.render(scene, camera)
       }
-      animate()
+      animate(performance.now())
 
       return () => {
         cancelAnimationFrame(rafId)
@@ -527,5 +531,8 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
     return unsub
   }, [])
 
-  return { robotPosRef, machineGroupsRef, updatePathLine, clearPathLine, updateRobotPath, updateComponentFault, applyMeshOverlay }
+  return {
+    robotPosRef, machineGroupsRef, updatePathLine, clearPathLine, updateRobotPath, updateComponentFault, applyMeshOverlay,
+    fpsSampler: fpsSamplerRef.current,
+  }
 }

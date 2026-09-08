@@ -1,19 +1,24 @@
 "use client"
 import { useRef, useEffect, type RefObject } from "react"
 import { useFactoryStore } from "@/store/factoryStore"
+import { useFpsSnapshot } from "@/hooks/useFpsSnapshot"
+import { FpsStatTile } from "@/components/FpsStatTile"
+import type { FpsSampler } from "@/lib/fpsSampler"
 
 interface Props {
   canvasRef: RefObject<HTMLCanvasElement>
+  fpsSampler?: FpsSampler | null
 }
 
 const SNAP_OPTIONS = [0.25, 0.5, 1.0, 2.0]
 
-export function FactoryCanvas({ canvasRef }: Props) {
+export function FactoryCanvas({ canvasRef, fpsSampler }: Props) {
   const wrapperRef = useRef<HTMLDivElement>(null)
   const editMode = useFactoryStore((s) => s.editMode)
   const toggleEditMode = useFactoryStore((s) => s.toggleEditMode)
   const snapUnit = useFactoryStore((s) => s.snapUnit)
   const setSnapUnit = useFactoryStore((s) => s.setSnapUnit)
+  const fpsSnapshot = useFpsSnapshot(fpsSampler ?? null)
 
   // Keep canvas pixel dimensions in sync with wrapper layout size
   useEffect(() => {
@@ -38,6 +43,11 @@ export function FactoryCanvas({ canvasRef }: Props) {
 
   return (
     <div className="relative h-full">
+      {/* FPS 인디케이터 */}
+      <div className="absolute top-2 left-2 z-10">
+        <FpsStatTile fps={fpsSnapshot?.fps ?? null} minFps={fpsSnapshot?.minFps ?? null} />
+      </div>
+
       {/* 저작 모드 컨트롤바 */}
       <div className="absolute top-2 right-2 z-10 flex items-center gap-2">
         {editMode && (

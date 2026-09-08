@@ -39,7 +39,7 @@ export default function Home() {
     robotPosRef, machineGroupsRef,
     updatePathLine, clearPathLine,
     updateRobotPath, updateComponentFault,
-    applyMeshOverlay,
+    applyMeshOverlay, fpsSampler,
   } = useThreeScene(canvasRef)
   const demoMode = useFactoryStore((s) => s.demoMode)
   const { status: wsStatus } = useWebSocket(
@@ -73,7 +73,7 @@ export default function Home() {
   // 레이아웃 패널 콘텐츠 맵
   const panelContent: Record<LayoutPanelId, React.ReactNode> = {
     canvas: (
-      <FactoryCanvas canvasRef={canvasRef} />
+      <FactoryCanvas canvasRef={canvasRef} fpsSampler={fpsSampler} />
     ),
 
     charts: (
