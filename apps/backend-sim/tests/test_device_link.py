@@ -38,6 +38,11 @@ class FakePaho:
         return self._sock
 
 
+class FakeMessage:
+    def __init__(self, topic, payload):
+        self.topic, self.payload = topic, payload
+
+
 class FakeClient:
     """Stand-in for aiomqtt.Client as DeviceLink uses it."""
 
@@ -50,6 +55,8 @@ class FakeClient:
         self.connect_error = connect_error
         self.eof_on_shutdown = eof_on_shutdown
         self.graceful_disconnect = False
+        self.subscriptions: list[tuple[str, int]] = []
+        self._inbox: asyncio.Queue = asyncio.Queue()
         self.entered = False
         self.closed = False
         self._dropped = asyncio.Event()
@@ -81,15 +88,25 @@ class FakeClient:
             await asyncio.Event().wait()   # half-open socket: never completes
         self.published.append((topic, payload, qos, retain, timeout))
 
+    async def subscribe(self, topic, qos=0, timeout=None):
+        assert timeout is not None and timeout <= 3   # never aiomqtt's 10s default
+        self.subscriptions.append((topic, qos))
+
+    def deliver(self, topic, payload: bytes):
+        self._inbox.put_nowait(FakeMessage(topic, payload))
+
     def drop(self):
         self._dropped.set()
+        self._inbox.put_nowait(None)
 
     @property
     def messages(self):
         async def gen():
-            await self._dropped.wait()
-            raise aiomqtt.MqttError("connection lost")
-            yield  # pragma: no cover
+            while True:
+                msg = await self._inbox.get()
+                if msg is None or self._dropped.is_set():
+                    raise aiomqtt.MqttError("connection lost")
+                yield msg
         return gen()
 
     def statuses(self):
@@ -100,13 +117,13 @@ async def noop(link):
     return None
 
 
-def make_link(clients: list, device_id="M1", kind="machine", grace=0.2, **client_kw):
+def make_link(clients: list, device_id="M1", kind="machine", grace=0.2, on_command=None, **client_kw):
     def factory(identifier, will):
         c = FakeClient(identifier, will, **client_kw)
         clients.append(c)
         return c
     return DeviceLink(site="local", kind=kind, device_id=device_id, on_connected=noop,
-                      client_factory=factory, grace=grace, clock=lambda: 1.0)
+                      on_command=on_command, client_factory=factory, grace=grace, clock=lambda: 1.0)
 
 
 async def wait_for(pred, timeout=1.0):
@@ -195,7 +212,7 @@ async def test_full_event_queue_drops_oldest_and_logs(capsys):
 async def test_hung_link_does_not_delay_other_links():
     clients: dict[str, list] = {}
 
-    def link_factory(kind, device_id, on_connected):
+    def link_factory(kind, device_id, on_connected, on_command):
         lst = clients.setdefault(device_id, [])
         hang = (lambda topic: "/telemetry" in topic) if device_id == "M1" else (lambda topic: False)
         def factory(identifier, will):
@@ -203,7 +220,7 @@ async def test_hung_link_does_not_delay_other_links():
             lst.append(c)
             return c
         return DeviceLink(site="local", kind=kind, device_id=device_id, on_connected=on_connected,
-                          client_factory=factory, grace=0.2)
+                          on_command=on_command, client_factory=factory, grace=0.2)
 
     runner = SimulatorRunner(site="local", fleet=Fleet(seed=1, now=0.0), link_factory=link_factory, clock=lambda: 0.0)
     await runner.on_entities(encode(FleetEntities(ts=1, entities=[
@@ -332,3 +349,57 @@ def test_worst_case_shutdown_fits_docker_grace():
     link = DeviceLink(site="s", kind="machine", device_id="M1", on_connected=noop)
     worst = mqtt_runner.STOP_GRACE + 2 * mqtt_runner.STATUS_TIMEOUT + 2 * link._grace
     assert worst < 8
+
+
+CMD = "sdf/local/robot/R1/cmd"
+
+
+@pytest.mark.asyncio
+async def test_machine_link_subscribes_to_nothing():
+    clients = []
+    link = make_link(clients)
+    link.start()
+    assert await wait_for(lambda: link.is_up and clients[0].published)
+    await asyncio.sleep(0.02)
+    assert clients[0].subscriptions == []
+    await link.stop()
+
+
+@pytest.mark.asyncio
+async def test_robot_link_subscribes_to_cmd_and_delivers_payloads():
+    clients = []
+    received: list[tuple[str, bytes]] = []
+
+    async def on_command(link, payload):
+        received.append((link.device_id, payload))
+
+    link = make_link(clients, device_id="R1", kind="robot", on_command=on_command)
+    link.start()
+    assert await wait_for(lambda: clients and clients[0].subscriptions)
+    assert clients[0].subscriptions == [(CMD, 1)]
+    # online is announced before subscribing
+    assert [t.rsplit("/", 1)[1] for t, *_ in clients[0].published][:1] == ["status"]
+    clients[0].deliver(CMD, b'{"x":1}')
+    assert await wait_for(lambda: received == [("R1", b'{"x":1}')])
+    await link.stop()
+
+
+@pytest.mark.asyncio
+async def test_command_handler_exception_is_logged_and_link_stays_up(capsys):
+    clients = []
+    received: list[bytes] = []
+
+    async def on_command(link, payload):
+        if payload == b"boom":
+            raise RuntimeError("dispatch bug")
+        received.append(payload)
+
+    link = make_link(clients, device_id="R1", kind="robot", on_command=on_command)
+    link.start()
+    assert await wait_for(lambda: clients and clients[0].subscriptions)
+    clients[0].deliver(CMD, b"boom")
+    clients[0].deliver(CMD, b"ok")
+    assert await wait_for(lambda: received == [b"ok"])
+    assert link.is_up and len(clients) == 1   # same session, no reconnect
+    assert "dispatch bug" in capsys.readouterr().out
+    await link.stop()

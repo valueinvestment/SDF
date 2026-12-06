@@ -17,7 +17,7 @@ from typing import Awaitable, Callable
 import aiomqtt
 
 from simulator.fleet import Fleet
-from telemetry.codec import ChaosCommand, DeviceStatus, FleetEntities, decode, encode
+from telemetry.codec import ChaosCommand, DeviceStatus, DispatchCmd, FleetEntities, decode, encode
 from telemetry.reconnect import reconnect_forever
 from telemetry.topics import TopicError, chaos_topic, device_topic, entities_topic, validate_id
 
@@ -50,6 +50,7 @@ class DeviceLink:
         kind: str,
         device_id: str,
         on_connected: Callable[["DeviceLink"], Awaitable[None]],
+        on_command: Callable[["DeviceLink", bytes], Awaitable[None]] | None = None,
         host: str = "localhost",
         port: int = 1883,
         keepalive: int = 5,
@@ -61,6 +62,8 @@ class DeviceLink:
     ):
         self.site, self.kind, self.device_id = site, kind, device_id
         self._on_connected = on_connected
+        # Robots only: called with each payload received on the device's own cmd topic.
+        self._on_command = on_command
         self._client_factory = client_factory or (lambda identifier, will: aiomqtt.Client(
             hostname=host, port=port, identifier=identifier, keepalive=keepalive,
             will=will, clean_session=True,
@@ -69,6 +72,7 @@ class DeviceLink:
         self._grace = grace
         self._identifier = f"sdf-{site}-{device_id}"
         self._status_topic = device_topic(site, kind, device_id, "status")
+        self._cmd_topic = device_topic(site, kind, device_id, "cmd")
         self._client: aiomqtt.Client | None = None
         self._task: asyncio.Task | None = None
         self._down = True
@@ -123,11 +127,15 @@ class DeviceLink:
                     encode(DeviceStatus(state="online", ts=_ms(self._clock()), reason="connect")),
                     qos=1, retain=True, timeout=STATUS_TIMEOUT,
                 )
+                if self._on_command is not None:
+                    # clean_session=True: commands sent while this device was offline are
+                    # not queued for it (the api only dispatches to online robots).
+                    await client.subscribe(self._cmd_topic, qos=1, timeout=EVENT_TIMEOUT)
                 connected()
                 await self._on_connected(self)
                 # The reader is what surfaces a dropped connection (aiomqtt raises MqttError
-                # from the message iterator). Machines subscribe to nothing; robots gain a
-                # cmd subscription in Phase 10b.
+                # from the message iterator). Machines subscribe to nothing; robots read
+                # their cmd topic.
                 reader = asyncio.create_task(self._read(client))
                 sender = asyncio.create_task(self._send_loop(client))
                 try:
@@ -144,8 +152,17 @@ class DeviceLink:
             self._latest.clear()   # stale by the next connect; events are kept (QoS1)
 
     async def _read(self, client) -> None:
-        async for _message in client.messages:
-            pass
+        async for message in client.messages:
+            if self._on_command is None:
+                continue
+            payload = message.payload if isinstance(message.payload, (bytes, bytearray)) else b""
+            try:
+                await self._on_command(self, bytes(payload))
+            except Exception as e:
+                # A handler bug must not end the session (it would look like a dropped
+                # connection and reconnect-loop forever on a redelivered command). Log it
+                # loudly; the command is lost, like any other rejected one.
+                self._log(f"command handler failed: {ascii(repr(e))}")
 
     async def _send_loop(self, client) -> None:
         # Never returns on its own: the session ends only via the reader (connection lost)
@@ -275,7 +292,10 @@ class DeviceLink:
             task.result()   # anything else is a bug and propagates
 
 
-LinkFactory = Callable[[str, str, Callable[[DeviceLink], Awaitable[None]]], DeviceLink]
+LinkFactory = Callable[
+    [str, str, Callable[[DeviceLink], Awaitable[None]], Callable[[DeviceLink, bytes], Awaitable[None]] | None],
+    DeviceLink,
+]
 
 
 class SimulatorRunner:
@@ -308,7 +328,8 @@ class SimulatorRunner:
         await asyncio.gather(*(link.stop(clear=True) for link in gone))
         for device_id in added:
             device = self._fleet.devices[device_id]
-            link = self._link_factory(device.kind, device_id, self.on_link_connected)
+            on_command = self.on_command if device.kind == "robot" else None
+            link = self._link_factory(device.kind, device_id, self.on_link_connected, on_command)
             self._links[device_id] = link
             link.start()
         print(f"[simulator] entities: +{ascii(added)} -{ascii(removed)}", flush=True)
@@ -329,6 +350,15 @@ class SimulatorRunner:
             await link.crash()   # bounded: returns within DeviceLink's grace
         else:
             link.start()
+
+    async def on_command(self, link: DeviceLink, payload: bytes) -> None:
+        try:
+            cmd = decode(DispatchCmd, payload)
+        except ValueError as e:
+            print(f"[simulator] ignoring bad command for {ascii(link.device_id)}: {ascii(str(e))[:200]}", flush=True)
+            return
+        accepted = self._fleet.dispatch(link.device_id, cmd, self._clock())
+        print(f"[simulator] cmd {ascii(cmd.missionId)} -> {ascii(link.device_id)} accepted={accepted}", flush=True)
 
     async def on_link_connected(self, link: DeviceLink) -> None:
         if link.kind == "robot":
@@ -409,9 +439,9 @@ async def main() -> int:
     keepalive = int(os.environ.get("SDF_DEVICE_KEEPALIVE", "5"))
     chaos = os.environ.get("SIM_CHAOS_ENABLED") == "1"
 
-    def link_factory(kind, device_id, on_connected):
+    def link_factory(kind, device_id, on_connected, on_command):
         return DeviceLink(site=site, kind=kind, device_id=device_id, on_connected=on_connected,
-                          host=host, port=port, keepalive=keepalive)
+                          on_command=on_command, host=host, port=port, keepalive=keepalive)
 
     runner = SimulatorRunner(site=site, fleet=Fleet(seed=int(time.time()), now=time.time()),
                              link_factory=link_factory, chaos_enabled=chaos)

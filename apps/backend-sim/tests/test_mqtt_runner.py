@@ -4,12 +4,13 @@ import time
 import pytest
 from simulator.fleet import DEFAULT_ENTITIES, Fleet
 from simulator.mqtt_runner import SimulatorRunner, supervise
-from telemetry.codec import ChaosCommand, FleetEntities, FleetEntity, encode
+from telemetry.codec import ChaosCommand, DispatchCmd, FleetEntities, FleetEntity, encode
 
 
 class FakeLink:
-    def __init__(self, kind, device_id, on_connected):
-        self.kind, self.device_id, self.on_connected = kind, device_id, on_connected
+    def __init__(self, kind, device_id, on_connected, on_command):
+        self.kind, self.device_id = kind, device_id
+        self.on_connected, self.on_command = on_connected, on_command
         self.is_up = False
         self.calls: list[str] = []
         self.published: list[tuple[str, object, int]] = []
@@ -34,8 +35,8 @@ class FakeLink:
 def make(chaos=True):
     links: dict[str, FakeLink] = {}
 
-    def factory(kind, device_id, on_connected):
-        link = FakeLink(kind, device_id, on_connected)
+    def factory(kind, device_id, on_connected, on_command):
+        link = FakeLink(kind, device_id, on_connected, on_command)
         links[device_id] = link
         return link
 
@@ -176,3 +177,27 @@ async def test_supervise_clean_stop_exits_zero():
     stop.set()
     code = await supervise(asyncio.create_task(forever()), asyncio.create_task(forever()), stop, RecordingRunner(order))
     assert code == 0 and order == ["shutdown"]
+
+
+@pytest.mark.asyncio
+async def test_only_robot_links_get_a_command_handler():
+    runner, links = make()
+    await runner.on_entities(entities(FleetEntity(id="M1", kind="machine", x=0, z=3),
+                                      FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    assert links["M1"].on_command is None
+    assert links["R1"].on_command is not None
+
+
+@pytest.mark.asyncio
+async def test_command_dispatches_the_robot_and_bad_payloads_are_ignored():
+    runner, links = make()
+    await runner.on_entities(entities(FleetEntity(id="M1", kind="machine", x=0, z=3),
+                                      FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    await runner.tick_once(now=0.1, dt=0.1)          # flush creation events
+    r1 = links["R1"]
+    await r1.on_command(r1, b"{garbage")
+    cmd = DispatchCmd(missionId="m-1", targetMachineId="M1", path=[], issuedAt=0)
+    await r1.on_command(r1, encode(cmd))
+    await runner.tick_once(now=0.2, dt=0.1)
+    events = [m for c, m, _ in r1.published if c == "event"]
+    assert [e.type for e in events][-2:] == ["mission_accepted", "route_changed"]
