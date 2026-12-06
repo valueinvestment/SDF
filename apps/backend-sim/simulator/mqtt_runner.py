@@ -383,6 +383,7 @@ async def supervise(control: asyncio.Task, ticks: asyncio.Task, stop: asyncio.Ev
     otherwise be a zombie (connected, but no longer simulating or obeying commands)."""
     stop_wait = asyncio.create_task(stop.wait())
     done, _ = await asyncio.wait({control, ticks, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+    t0 = time.monotonic()
     failed = False
     for name, task in (("control", control), ("ticks", ticks)):
         if task in done:
@@ -396,8 +397,9 @@ async def supervise(control: asyncio.Task, ticks: asyncio.Task, stop: asyncio.Ev
     # Control must be gone before links stop, or it could start/stop links mid-shutdown.
     await asyncio.wait({control, ticks}, timeout=STOP_GRACE)
     await runner.shutdown()
-    print("[simulator] stopped", flush=True)
-    return 1 if failed else 0
+    code = 1 if failed else 0
+    print(f"[simulator] stopped in {time.monotonic() - t0:.2f}s (exit {code})", flush=True)
+    return code
 
 
 async def main() -> int:
@@ -428,10 +430,7 @@ async def main() -> int:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
-    t0 = time.monotonic()
-    code = await supervise(control, ticks, stop, runner)
-    print(f"[simulator] shutdown took {time.monotonic() - t0:.2f}s (exit {code})", flush=True)
-    return code
+    return await supervise(control, ticks, stop, runner)
 
 
 if __name__ == "__main__":
