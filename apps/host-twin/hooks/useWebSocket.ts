@@ -28,7 +28,6 @@ export function useWebSocket(
   updatePathLine?: (robotId: string, path: [number, number][]) => void,
   clearPathLine?: (robotId: string) => void,
   updateComponentFault?: (machineId: string, faults: Record<string, { severity: "warn" | "critical" }>) => void,
-  updateRobotPath?: (robotId: string, waypoints: [number, number][]) => void,
 ) {
   const queueRef = useRef<WSMessage[]>([])
   const rafRef = useRef<number>(0)
@@ -161,7 +160,6 @@ export function useWebSocket(
           } else if (msg.type === "robot_path") {
             store.setRobotPath(msg.payload)
             updatePathLine?.(msg.payload.robotId, msg.payload.recommendedPath)
-            updateRobotPath?.(msg.payload.robotId, msg.payload.recommendedPath)
           } else if (msg.type === "component_fault") {
             store.setComponentFault(msg.payload)
             updateComponentFault?.(msg.payload.machineId, msg.payload.faultedParts)

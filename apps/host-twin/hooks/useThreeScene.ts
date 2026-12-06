@@ -6,8 +6,9 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 import {
   buildMachineGroup, buildMachineGroupScaled, buildRobotMesh, buildPathLine,
   addSelectionOutline, removeSelectionOutline, applyComponentFault,
-  disposeScene, loadGLTFModel, disposeGLTFModel,
+  disposeScene, loadGLTFModel, disposeGLTFModel, getRobotMaterial,
 } from "@/lib/threeHelpers"
+import { nextRobotPosition } from "@/lib/robotMotion"
 import { useFactoryStore } from "@/store/factoryStore"
 import type { MachineType, EntityScale } from "@sdf/types"
 
@@ -16,7 +17,7 @@ function snapToGrid(value: number, unit: number): number {
   return Math.round(value / unit) * unit
 }
 
-// Default patrol circuits per robot — overridden by backend robot_path when selected
+// Client-side patrol circuits — demo mode only; live robots follow the backend's reported pose
 const DEFAULT_PATROLS: Record<string, [number, number][]> = {
   R1: [[10,10],[14,10],[14,14],[10,14],[6,14],[6,10],[6,6],[10,6],[10,10]],
   R2: [[5,5],[9,5],[9,9],[5,9],[5,5]],
@@ -304,7 +305,6 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
       })
 
       const clock = new THREE.Clock()
-      const ROBOT_SPEED = 0.5 // units per second — 1 grid per 2 seconds
 
       const animate = () => {
         rafId = requestAnimationFrame(animate)
@@ -320,7 +320,7 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
               scene.add(mesh)
               robotMeshesRef.current[entity.id] = mesh
               robotPosRef.current[entity.id] = { x: entity.x, y: entity.z }
-              // Start patrolling immediately; backend robot_path will override when selected
+              // Demo-mode patrol circuit (live mode ignores it)
               if (!robotWaypointsRef.current[entity.id]) {
                 const patrol = DEFAULT_PATROLS[entity.id]
                   ?? [[entity.x, entity.z], [entity.x + 4, entity.z], [entity.x + 4, entity.z + 4], [entity.x, entity.z + 4]]
@@ -330,41 +330,20 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
             const mesh = robotMeshesRef.current[entity.id]
             if (!mesh) continue
 
-            const wp = robotWaypointsRef.current[entity.id]
-            if (wp && wp.waypoints.length > 0) {
-              // When path ends, reset to index 0 and travel back physically (no teleport)
-              if (wp.index >= wp.waypoints.length) {
-                wp.index = 0
-              }
-              const [tx, tz] = wp.waypoints[wp.index]
-              const ddx = tx - mesh.position.x
-              const ddz = tz - mesh.position.z
-              const dist = Math.sqrt(ddx * ddx + ddz * ddz)
-              const step = ROBOT_SPEED * delta
-              if (dist <= step) {
-                mesh.position.x = tx
-                mesh.position.z = tz
-                wp.index++
-              } else {
-                mesh.position.x += (ddx / dist) * step
-                mesh.position.z += (ddz / dist) * step
-              }
-            } else {
-              // No path yet — move toward sensor-reported position
-              const target = robotPosRef.current[entity.id]
-              if (target) {
-                const ddx = target.x - mesh.position.x
-                const ddz = target.y - mesh.position.z
-                const dist = Math.sqrt(ddx * ddx + ddz * ddz)
-                const step = ROBOT_SPEED * delta
-                if (dist <= step) {
-                  mesh.position.x = target.x
-                  mesh.position.z = target.y
-                } else {
-                  mesh.position.x += (ddx / dist) * step
-                  mesh.position.z += (ddz / dist) * step
-                }
-              }
+            const next = nextRobotPosition({
+              current: { x: mesh.position.x, y: mesh.position.z },
+              delta,
+              demoMode: store.demoMode,
+              patrol: robotWaypointsRef.current[entity.id],
+              reported: robotPosRef.current[entity.id],
+            })
+            mesh.position.x = next.x
+            mesh.position.z = next.y
+
+            const robotStatus = store.robots[entity.id]?.status
+            if (mesh.userData.status !== robotStatus) {
+              mesh.material = getRobotMaterial(robotStatus)
+              mesh.userData.status = robotStatus
             }
           } else if (entity.type === "custom") {
             if (!machineGroupsRef.current[entity.id] && !gltfLoadingRef.current.has(entity.id)) {
@@ -471,21 +450,6 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
     if (line) { scene.remove(line); line.geometry.dispose(); delete pathLinesRef.current[robotId] }
   }
 
-  const updateRobotPath = (robotId: string, waypoints: [number, number][]) => {
-    if (!waypoints.length) return
-    const existing = robotWaypointsRef.current[robotId]
-    // Keep current index if the path hasn't changed — prevents resetting to 0 on each 2Hz update
-    if (existing) {
-      const a = existing.waypoints
-      const same = a.length === waypoints.length &&
-        a[0]?.[0] === waypoints[0]?.[0] && a[0]?.[1] === waypoints[0]?.[1] &&
-        a[a.length - 1]?.[0] === waypoints[waypoints.length - 1]?.[0] &&
-        a[a.length - 1]?.[1] === waypoints[waypoints.length - 1]?.[1]
-      if (same) return
-    }
-    robotWaypointsRef.current[robotId] = { waypoints, index: 0 }
-  }
-
   const updateComponentFault = (machineId: string, faultedParts: Record<string, { severity: "warn" | "critical" }>) => {
     const group = machineGroupsRef.current[machineId]
     if (group) applyComponentFault(group, faultedParts)
@@ -527,5 +491,5 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
     return unsub
   }, [])
 
-  return { robotPosRef, machineGroupsRef, updatePathLine, clearPathLine, updateRobotPath, updateComponentFault, applyMeshOverlay }
+  return { robotPosRef, machineGroupsRef, updatePathLine, clearPathLine, updateComponentFault, applyMeshOverlay }
 }

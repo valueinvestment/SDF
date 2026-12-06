@@ -38,6 +38,7 @@ export const STATUS_COLORS: Record<string, number> = {
   normal: 0x3b82f6,
   degraded: 0xf59e0b,
   fault: 0xef4444,
+  offline: 0x6b7280,
 }
 
 export function getMachineMaterial(status: string): THREE.MeshStandardMaterial {
@@ -106,12 +107,18 @@ export function buildMachineGroupScaled(
   return group
 }
 
+export const ROBOT_COLORS = { online: 0x10b981, offline: 0x6b7280 } as const
+
+export function getRobotMaterial(status?: string): THREE.MeshStandardMaterial {
+  const offline = status === "offline"
+  return getMat(offline ? "robot_offline" : "robot", () =>
+    new THREE.MeshStandardMaterial({ color: offline ? ROBOT_COLORS.offline : ROBOT_COLORS.online })
+  ) as THREE.MeshStandardMaterial
+}
+
 export function buildRobotMesh(poolId: string): THREE.Mesh {
   const geo = getGeo("robot", () => new THREE.CylinderGeometry(0.3, 0.3, 0.4, 8))
-  const mat = getMat("robot", () =>
-    new THREE.MeshStandardMaterial({ color: 0x10b981 })
-  )
-  const mesh = new THREE.Mesh(geo, mat)
+  const mesh = new THREE.Mesh(geo, getRobotMaterial())
   mesh.userData.entityId = poolId
   mesh.userData.entityType = "robot"
   return mesh

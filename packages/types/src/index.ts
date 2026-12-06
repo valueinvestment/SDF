@@ -17,7 +17,7 @@ export interface AlertHistoryItem {
 }
 
 export type MachineStatus = "normal" | "degraded" | "fault" | "offline"
-export type RobotStatus = "idle" | "moving" | "dispatched" | "arrived"
+export type RobotStatus = "idle" | "moving" | "dispatched" | "arrived" | "offline"
 export type AgentId = "A" | "B" | "C"
 export type AgentStatus = "running" | "complete" | "error"
 
@@ -59,6 +59,8 @@ export interface SensorSnapshot {
   ts: number
   machines: Record<string, Omit<MachineState, "history">>
   robots: Record<string, RobotState>
+  /** device id -> last telemetry publish time (unix ms). Added in Phase 10 for latency measurement; optional. */
+  srcTs?: Record<string, number>
 }
 
 // ─── Placement system ───────────────────────────────────────────
