@@ -138,8 +138,9 @@ async def test_undelivered_dispatch_is_reported(monkeypatch):
     latest.set(snapshot())
     gw = FakeGateway({"M1": (3.0, 4.0)})
     await AgentOrchestrator(EventBus(), gw, latest, transport=FakeTransport(ok=False))._run_chain("M1")
-    assert any(m["type"] == "agent_event" and m["payload"]["agentId"] == "B"
-               and m["payload"]["status"] == "error" for m in gw.sent)
+    errors = [m["payload"]["summary"] for m in gw.sent if m["type"] == "agent_event"
+              and m["payload"]["agentId"] == "B" and m["payload"]["status"] == "error"]
+    assert errors == ["Dispatch to R2 unconfirmed (see backend log)"]
 
 
 @pytest.mark.asyncio
@@ -152,3 +153,20 @@ async def test_no_online_robot_stops_before_dispatch(monkeypatch):
     await AgentOrchestrator(EventBus(), gw, latest, transport=transport)._run_chain("M1")
     assert transport.sent == []
     assert not any(m["type"] == "robot_dispatch" for m in gw.sent)
+    errors = [m["payload"]["summary"] for m in gw.sent if m["type"] == "agent_event"
+              and m["payload"]["agentId"] == "B" and m["payload"]["status"] == "error"]
+    assert errors == ["No available robot"]
+
+
+@pytest.mark.asyncio
+async def test_robot_dispatch_and_summary_use_the_plan_eta(monkeypatch):
+    patch_agents(monkeypatch)
+    latest = LatestSnapshot()
+    latest.set(snapshot())
+    gw = FakeGateway({"M1": (3.0, 4.0)})
+    await AgentOrchestrator(EventBus(), gw, latest)._run_chain("M1")
+    (rd,) = [m["payload"] for m in gw.sent if m["type"] == "robot_dispatch"]
+    assert rd["estimatedArrival"] == 1.0
+    summaries = [m["payload"]["summary"] for m in gw.sent if m["type"] == "agent_event"
+                 and m["payload"]["agentId"] == "B" and m["payload"]["status"] == "complete"]
+    assert summaries == ["Dispatching R2 → M1 (ETA 1s)"]

@@ -102,7 +102,7 @@ class AgentOrchestrator:
                         for rid, r in robot_snapshot.robots.items()}
         dispatch = await run_agent_b(machine_id, machine_pos, report, robot_states, self._client)
         if not dispatch.robotId:
-            await self._emit("B", "error", "No online robot available")
+            await self._emit("B", "error", "No available robot")
             return
         await self._emit("B", "complete" if not dispatch.fallback else "error",
                          f"Dispatching {dispatch.robotId} → {machine_id} (ETA {dispatch.eta_seconds:.0f}s)")
@@ -124,7 +124,9 @@ class AgentOrchestrator:
                 issuedAt=int(time.time() * 1000),
             )
             if not await self._transport.send_dispatch(dispatch.robotId, cmd):
-                await self._emit("B", "error", f"Dispatch to {dispatch.robotId} not delivered")
+                # False covers broker down, bad id and a PUBACK timeout (the robot may still have
+                # it); the transport logs which, so the UI only claims what is known.
+                await self._emit("B", "error", f"Dispatch to {dispatch.robotId} unconfirmed (see backend log)")
 
         await self._emit("C", "running")
         rice = await run_agent_c(machine_id, report, dispatch, self._client)
