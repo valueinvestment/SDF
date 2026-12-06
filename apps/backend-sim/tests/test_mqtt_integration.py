@@ -11,7 +11,7 @@ HOST = os.environ.get("SDF_MQTT_TEST_HOST")
 pytestmark = [pytest.mark.mqtt, pytest.mark.skipif(not HOST, reason="set SDF_MQTT_TEST_HOST to run against a live broker")]
 
 from simulator.mqtt_runner import DeviceLink  # noqa: E402
-from telemetry.codec import FleetEntity, MachineTelemetry, decode_status, encode  # noqa: E402
+from telemetry.codec import DispatchCmd, FleetEntity, MachineTelemetry, decode, decode_status, encode  # noqa: E402
 from telemetry.mqtt_transport import MqttTransport  # noqa: E402
 from telemetry.store import DeviceStateStore  # noqa: E402
 from telemetry.topics import device_topic, entities_topic  # noqa: E402
@@ -96,3 +96,34 @@ async def test_bridge_receives_telemetry_and_retains_entities():
     # mosquitto's persistent_client_expiration (1h); a clean-session connect drops it now.
     async with aiomqtt.Client(HOST, identifier=f"sdf-bridge-{s}", clean_session=True):
         pass
+
+
+@pytest.mark.asyncio
+async def test_bridge_command_reaches_robot_link():
+    s = site()
+    received: list[bytes] = []
+
+    async def on_command(link, payload):
+        received.append(payload)
+
+    # on_connected runs only after the cmd SUBACK (is_up flips before it).
+    subscribed = asyncio.Event()
+
+    async def on_connected(_link):
+        subscribed.set()
+
+    link = DeviceLink(site=s, kind="robot", device_id="R1", on_connected=on_connected,
+                      on_command=on_command, host=HOST)
+    link.start()
+    assert await wait_for(subscribed.is_set)
+    bridge = MqttTransport(DeviceStateStore(), site=s, host=HOST)
+    await bridge.start()
+    assert await wait_for(lambda: bridge.broker_state == "connected")
+    cmd = DispatchCmd(missionId="m-it", targetMachineId="M1", path=[[1, 1]], issuedAt=1)
+    assert await bridge.send_dispatch("R1", cmd) is True
+    assert await wait_for(lambda: received)
+    assert decode(DispatchCmd, received[0]) == cmd
+    await bridge.stop()
+    await link.stop(clear=True)
+    async with aiomqtt.Client(HOST, identifier=f"sdf-bridge-{s}", clean_session=True):
+        pass   # drop the bridge's persistent session (see the test above)

@@ -109,6 +109,15 @@ docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"
 docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"revive"}'
 ```
 
+**Watch dispatch commands** (Phase 10b) — the agent chain sends a QoS 1 `DispatchCmd` to the chosen robot after each automatic fault (every 60–120s); the robot answers on its `event` topic with `mission_accepted`, `route_changed` (`pathType: "dispatch"`), `arrived`, and ~10s later `route_changed` (`pathType: "idle_patrol"`):
+
+```bash
+docker exec sdf-mosquitto mosquitto_sub -v -t 'sdf/local/robot/+/cmd' -t 'sdf/local/robot/+/event'
+docker compose logs -f simulator | grep cmd     # [simulator] cmd m-xxxxxxxx -> 'R2' accepted=True
+```
+
+Without `ANTHROPIC_API_KEY`, Agent B falls back to the nearest idle robot (else the nearest online one) with an empty path (straight line to the machine). A crashed robot (chaos `crash` above) is never chosen until it is revived.
+
 **Live MQTT integration tests** (`@pytest.mark.mqtt`; skipped by default unless `SDF_MQTT_TEST_HOST` is set) run inside the compose network, against the running `mosquitto` container:
 
 ```bash

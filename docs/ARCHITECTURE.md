@@ -181,6 +181,43 @@ keep their last position/heading with `status="offline"` (the frontend renders t
 greyed out and motionless — §3.1). Recovery requires a fresh telemetry sample, not just
 an `online` status message.
 
+**Dispatch over MQTT** (Phase 10b, spec §5/§7/§11) — the agent chain's dispatch decision
+reaches the chosen robot as a command, not just as a WebSocket animation hint:
+
+1. Agent B picks a robot (§5.3) from the latest broadcast snapshot; robots whose status is
+   `offline` are never candidates. If no robot is online the chain stops with a B error.
+2. The orchestrator broadcasts `robot_dispatch` (frontend animation/panel), then calls
+   `transport.send_dispatch(robotId, DispatchCmd{missionId, targetMachineId, path, issuedAt})`.
+   A `False` return (MQTT: broker unavailable, PUBACK timeout or invalid id; loopback: the
+   fleet rejected the robot/target) is surfaced as an `agent_event {B, error, "Dispatch to … not delivered"}`.
+3. **MQTT mode:** `MqttTransport.send_dispatch` publishes to `sdf/{site}/robot/{id}/cmd`
+   at QoS 1, `retain=False`, with a bounded PUBACK wait (`DISPATCH_TIMEOUT`).
+   **Loopback mode:** `LoopbackTransport.send_dispatch` calls `Fleet.dispatch` in-process.
+4. In the simulator, each robot's `DeviceLink` subscribes to its own `cmd` topic (QoS 1)
+   right after announcing `online`. `SimulatorRunner.on_command` decodes the payload and
+   calls `Fleet.dispatch`, which resolves the target machine's position and logs
+   `[simulator] cmd <missionId> -> <robotId> accepted=<bool>`. Undecodable payloads and
+   unknown robot/machine ids are logged and dropped.
+5. Device links use **clean sessions**, so a command addressed to an offline robot is not
+   queued by the broker for later — which is why Agent B excludes offline robots instead
+   of relying on redelivery. QoS 1 can still redeliver to a live robot; acceptance is
+   **idempotent by `missionId`** (a repeated `missionId` is ignored).
+
+**Robot state machine** (`RobotDevice`, reported in telemetry `status`):
+
+```
+idle (patrol loop) --dispatch--> dispatched (exactly 1 tick) --> moving (drives the path)
+      ^                                                              |
+      |                                                      reaches last waypoint
+      +--- route_changed(idle_patrol) <-- arrived (held ARRIVED_HOLD_SEC = 10s) <--+
+```
+
+Events on `.../event` (QoS 1): on accept, `mission_accepted{missionId}` then
+`route_changed{pathType:"dispatch", waypoints, targetEntityId, eta}`; on arrival
+`arrived{missionId}`; when the hold ends, `route_changed{pathType:"idle_patrol"}`. An empty
+`path` (Agent B fallback) means a straight line from the robot's current position to the
+machine. A new dispatch while `moving` or `arrived` replaces the current mission.
+
 **Robot motion is now backend-owned**, not frontend-owned. In live mode the frontend
 renders whatever position the device reports; it no longer runs its own patrol
 simulation except in demo mode (§3.1, §8).
@@ -240,7 +277,9 @@ Chain execution emits WebSocket messages at each step (`apps/backend-sim/agents/
    entirely.
 5. `agent_event {B, running}` → ...
 6. `agent_event {B, complete, summary}`
-7. `robot_dispatch` → Three.js animates robot
+7. `robot_dispatch` → Three.js animates robot; **[Phase 10b]** immediately followed by
+   `transport.send_dispatch(...)` (a `DispatchCmd` to the robot — §2.3 "Dispatch over MQTT").
+   If it is not delivered, an extra `agent_event {B, error}` is emitted; the chain continues to C.
 8. `agent_event {C, running}`
 9. `agent_event {C, complete, summary}` → RICE report visible
 
@@ -605,6 +644,15 @@ type WSMessage =
 **Prompt strategy:** Describe the 20×20 grid, list idle robots with coordinates, ask for nearest-robot selection and 3–5 waypoint path.
 
 **Verified** — matches `agent_b.py:32-56` exactly, including the "20x20 units" grid description and "3-5 waypoints" instruction.
+
+**[Phase 10b] Fallback and validation** (`nearest_available_robot`): offline robots are
+never considered. The fallback robot is the nearest *idle* robot, or — if none is idle —
+the nearest other online robot. The prompt lists only idle robots (or just the fallback
+robot when none is idle). The LLM's choice is used only if it parses and names one of the
+listed candidates; otherwise (unparseable/hallucinated/unavailable id, API error, 60s
+timeout) Agent B returns the fallback with an empty path (straight line) and an ETA of
+distance / `ROBOT_SPEED`. With no online robot, it returns an empty `robotId` and the
+orchestrator stops the chain.
 
 ### 5.4 Agent C — Decision (RICE)
 
