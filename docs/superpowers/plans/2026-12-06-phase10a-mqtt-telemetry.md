@@ -1711,7 +1711,7 @@ git commit -m "feat(telemetry): add loopback transport, store collector, transpo
 - Modify tests: `tests/test_detail_simulator.py`, `tests/test_installed.py`
 - Create test: `tests/test_ws_gateway.py`
 
-- [ ] **Step 1: Write/adjust the failing tests**
+- [x] **Step 1: Write/adjust the failing tests**
 
 `tests/test_ws_gateway.py`:
 
@@ -1831,12 +1831,12 @@ def test_installed_pipeline_stages_starts_empty():
     assert installed_pipeline_stages == []
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_ws_gateway.py tests/test_detail_simulator.py tests/test_installed.py -v`
 Expected: FAIL (gateway has no `apply_entities`; installed still takes a simulator).
 
-- [ ] **Step 3: Update DetailSimulator**
+- [x] **Step 3: Update DetailSimulator**
 
 In `simulator/detail_simulator.py`:
 - Replace the import line `from simulator.sensor_simulator import MACHINE_POSITIONS, ROBOT_POSITIONS` with:
@@ -1859,7 +1859,7 @@ DEFAULT_MACHINE_IDS = [e.id for e in DEFAULT_ENTITIES if e.kind == "machine"]
 ```
 - Delete the methods `sync_robots`, `has_robot`, and `get_robot_path` (robot paths now come from `DeviceStateStore.robot_path_detail`).
 
-- [ ] **Step 4: Update installed plugins**
+- [x] **Step 4: Update installed plugins**
 
 Replace `plugins/installed.py` with:
 
@@ -1882,7 +1882,7 @@ def build_installed_collectors(store: DeviceStateStore) -> list[Collector]:
 installed_pipeline_stages: list[PipelineStage] = []
 ```
 
-- [ ] **Step 5: Update the gateway**
+- [x] **Step 5: Update the gateway**
 
 In `gateway/ws_gateway.py`:
 - Add imports at top:
@@ -1945,12 +1945,12 @@ from telemetry.topics import TopicError, validate_id
         return self._entity_positions.get(entity_id)
 ```
 
-- [ ] **Step 6: Run to verify they pass**
+- [x] **Step 6: Run to verify they pass**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_ws_gateway.py tests/test_detail_simulator.py tests/test_installed.py -v`
 Expected: all PASS.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add apps/backend-sim/gateway/ws_gateway.py apps/backend-sim/simulator/detail_simulator.py apps/backend-sim/plugins/installed.py apps/backend-sim/tests/test_ws_gateway.py apps/backend-sim/tests/test_detail_simulator.py apps/backend-sim/tests/test_installed.py
@@ -1966,7 +1966,7 @@ git commit -m "refactor(gateway): route entity sync through the telemetry transp
 - Delete: `simulator/sensor_simulator.py`, `plugins/simulator_collector.py`, `tests/test_simulator.py`, `tests/test_simulator_collector.py`
 - Create test: `tests/test_orchestrator.py`, `tests/test_agent_b_prompt.py`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/test_agent_b_prompt.py`:
 
@@ -2085,12 +2085,12 @@ async def test_chain_uses_broadcast_values_and_entity_position(monkeypatch):
     assert any(m["type"] == "robot_dispatch" for m in gw.sent)
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_agent_b_prompt.py tests/test_orchestrator.py -v`
 Expected: FAIL (signatures differ).
 
-- [ ] **Step 3: Update agent B**
+- [x] **Step 3: Update agent B**
 
 In `agents/agent_b.py`:
 - Delete `from simulator.sensor_simulator import MACHINE_POSITIONS, ROBOT_POSITIONS`.
@@ -2108,7 +2108,7 @@ async def run_agent_b(
 ```
 (remove the old `machine_pos = MACHINE_POSITIONS[machine_id]` line; the prompt's `{machine_pos}` now formats the tuple, e.g. `(8.0, 9.0)`). The idle filter already excludes `"offline"` robots because it keeps only `status == "idle"`.
 
-- [ ] **Step 4: Update the orchestrator**
+- [x] **Step 4: Update the orchestrator**
 
 In `agents/orchestrator.py`:
 - Replace imports of `SensorSimulator` with `from telemetry.snapshot import LatestSnapshot`.
@@ -2149,7 +2149,7 @@ In `agents/orchestrator.py`:
         dispatch = await run_agent_b(machine_id, machine_pos, report, robot_states, self._client)
 ```
 
-- [ ] **Step 5: Rewrite main.py wiring**
+- [x] **Step 5: Rewrite main.py wiring**
 
 Replace `apps/backend-sim/main.py` with:
 
@@ -2336,7 +2336,7 @@ async def websocket_endpoint(ws: WebSocket):
         gateway.disconnect(ws)
 ```
 
-- [ ] **Step 6: Delete the replaced modules and their tests**
+- [x] **Step 6: Delete the replaced modules and their tests**
 
 ```bash
 cd apps/backend-sim && git rm simulator/sensor_simulator.py plugins/simulator_collector.py tests/test_simulator.py tests/test_simulator_collector.py
@@ -2345,18 +2345,18 @@ Then confirm nothing still references them:
 Run: `grep -rn "sensor_simulator\|SensorSimulator\|SimulatorCollector\|simulator_collector" --include=*.py . | grep -v .venv`
 Expected: no output.
 
-- [ ] **Step 7: Run the whole backend suite**
+- [x] **Step 7: Run the whole backend suite**
 
 Run: `.venv/Scripts/python.exe -m pytest -q`
 Expected: all PASS (mqtt-marked tests do not exist yet).
 
-- [ ] **Step 8: Smoke-run the api in loopback mode**
+- [x] **Step 8: Smoke-run the api in loopback mode**
 
 Run (background): `cd apps/backend-sim && .venv/Scripts/python.exe -m uvicorn main:app --port 8000`
 Then: `curl -s http://localhost:8000/health`
 Expected JSON contains `"telemetry": {"transport": "loopback", "broker": "n/a", "reconnects": 0, "devices_online": 8, "devices_offline": 0}`. Stop the server afterwards (kill the PID listening on 8000).
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add -A apps/backend-sim
@@ -2371,7 +2371,7 @@ git commit -m "refactor(backend): drive the 10Hz loop from DeviceStateStore, dro
 - Create: `apps/backend-sim/telemetry/mqtt_transport.py`
 - Test: `apps/backend-sim/tests/test_mqtt_transport.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import asyncio
@@ -2518,12 +2518,12 @@ def test_factory_builds_mqtt_transport():
     assert isinstance(t, MqttTransport)
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_mqtt_transport.py -v`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `telemetry/mqtt_transport.py`:
 
@@ -2664,12 +2664,12 @@ class MqttTransport:
         }
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_mqtt_transport.py -v`
 Expected: all PASS. If `aiomqtt.MqttError(...)` cannot be constructed with a single string argument in the installed version, raise it the way Task 1 Step 2 showed works and adjust the fake.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/telemetry/mqtt_transport.py apps/backend-sim/tests/test_mqtt_transport.py
@@ -2684,7 +2684,7 @@ git commit -m "feat(telemetry): add aiomqtt bridge with persistent session and b
 - Create: `apps/backend-sim/simulator/mqtt_runner.py`
 - Test: `apps/backend-sim/tests/test_mqtt_runner.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import pytest
@@ -2807,12 +2807,12 @@ async def test_shutdown_stops_every_link_without_clearing():
     assert links["M1"].calls == ["start", "stop(clear=False)"]
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_mqtt_runner.py -v`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `simulator/mqtt_runner.py`:
 
@@ -3100,12 +3100,12 @@ if __name__ == "__main__":
     asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None)
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_mqtt_runner.py -v && .venv/Scripts/python.exe -m pytest -q`
 Expected: all PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/simulator/mqtt_runner.py apps/backend-sim/tests/test_mqtt_runner.py
