@@ -20,6 +20,24 @@ function buildSyncPayload(entities: PlacedEntity[]) {
 
 export type WsStatus = "connecting" | "connected" | "disconnected" | "error" | "demo"
 
+/** Applies a sensor_update payload immediately (not via the rAF queue): stores the
+ *  snapshot and records reported robot poses, which the scene follows in live mode. */
+export function applySensorUpdate(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: any,
+  robotPos: RobotPositionRef | undefined,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  applySnapshot: (snapshot: any) => void,
+): void {
+  if (!payload?.machines) return
+  if (robotPos && payload.robots) {
+    for (const [id, robot] of Object.entries(payload.robots) as [string, RobotState][]) {
+      robotPos[id] = { x: robot.x, y: robot.y }
+    }
+  }
+  applySnapshot(payload)
+}
+
 export function useWebSocket(
   url: string,
   demoMode: boolean,
@@ -98,10 +116,7 @@ export function useWebSocket(
           const msg = JSON.parse(e.data) as WSMessage
           if (msg.type === "sensor_update") {
             // Directly apply snapshot to bypass queue timing issues
-            const p = msg.payload as any
-            if (p?.machines) {
-              useFactoryStore.getState().applySnapshot(p)
-            }
+            applySensorUpdate(msg.payload, robotPosRef?.current, useFactoryStore.getState().applySnapshot)
           } else {
             queueRef.current.push(msg)
           }
@@ -140,16 +155,7 @@ export function useWebSocket(
 
         const batch = queueRef.current.splice(0)
         for (const msg of batch) {
-          if (msg.type === "sensor_update") {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const payload = msg.payload as any
-            if (robotPosRef && payload.robots) {
-              for (const [id, robot] of Object.entries(payload.robots) as [string, RobotState][]) {
-                robotPosRef.current[id] = { x: robot.x, y: robot.y }
-              }
-            }
-            store.applySnapshot(payload)
-          } else if (msg.type === "agent_event") {
+          if (msg.type === "agent_event") {
             store.addAgentEvent(msg.payload)
           } else if (msg.type === "alert") {
             store.setActiveAlert(msg.payload)

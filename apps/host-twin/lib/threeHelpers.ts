@@ -41,6 +41,25 @@ export const STATUS_COLORS: Record<string, number> = {
   offline: 0x6b7280,
 }
 
+/** Swap every mesh of a machine to a shared gray material while its device is offline,
+ *  keeping each mesh's own material in userData so recovery restores it exactly.
+ *  Materials are shared across machines, so recoloring them in place is not an option. */
+export function setMachineOffline(group: THREE.Object3D, offline: boolean): void {
+  const gray = getMat("machine_offline", () =>
+    new THREE.MeshStandardMaterial({ color: STATUS_COLORS.offline })
+  )
+  group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return
+    if (offline && obj.userData.onlineMaterial === undefined) {
+      obj.userData.onlineMaterial = obj.material
+      obj.material = gray
+    } else if (!offline && obj.userData.onlineMaterial !== undefined) {
+      obj.material = obj.userData.onlineMaterial
+      delete obj.userData.onlineMaterial
+    }
+  })
+}
+
 export function getMachineMaterial(status: string): THREE.MeshStandardMaterial {
   const key = `machine_${status}`
   return getMat(key, () =>

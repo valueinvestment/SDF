@@ -6,7 +6,7 @@ import { TransformControls } from "three/examples/jsm/controls/TransformControls
 import {
   buildMachineGroup, buildMachineGroupScaled, buildRobotMesh, buildPathLine,
   addSelectionOutline, removeSelectionOutline, applyComponentFault,
-  disposeScene, loadGLTFModel, disposeGLTFModel, getRobotMaterial,
+  disposeScene, loadGLTFModel, disposeGLTFModel, setMachineOffline, getRobotMaterial,
 } from "@/lib/threeHelpers"
 import { nextRobotPosition } from "@/lib/robotMotion"
 import { useFactoryStore } from "@/store/factoryStore"
@@ -393,6 +393,14 @@ export function useThreeScene(canvasRef: React.RefObject<HTMLCanvasElement>) {
           if (!store.placedEntities.find((e) => e.id === id)) {
             scene.remove(robotMeshesRef.current[id])
             delete robotMeshesRef.current[id]
+          }
+        }
+        // Gray out machines whose device stopped reporting (status "offline")
+        for (const [id, group] of Object.entries(machineGroupsRef.current)) {
+          const offline = store.machines[id]?.status === "offline"
+          if (group.userData.offline !== offline) {
+            setMachineOffline(group, offline)
+            group.userData.offline = offline
           }
         }
 
