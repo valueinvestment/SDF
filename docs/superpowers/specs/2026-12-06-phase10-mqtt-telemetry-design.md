@@ -214,7 +214,7 @@ LWT 발행 시점은 끊기는 방식에 따라 다르다(예상치, 실측은 �
 
 **10b — 임무**
 - 오케스트레이터가 `robot_dispatch` 브로드캐스트 직후 `transport.send_dispatch(cmd)` (loopback은 Fleet에 직접 전달).
-- 장치: `mission_accepted` event → 상태 `dispatched`(1 tick) → `moving`(경로 추종) → 마지막 waypoint 도달 시 `arrived` event + 상태 `arrived` → `SDF_ARRIVED_HOLD_SEC`(기본 10s) 후 `route_changed(idle_patrol)` + `idle`.
+- 장치: `mission_accepted` event → 상태 `dispatched`(1 tick) → `moving`(경로 추종) → 마지막 waypoint 도달 시 `arrived` event + 상태 `arrived` → `ARRIVED_HOLD_SEC`(simulator/devices.py 상수 10s, env 없음) 후 `route_changed(idle_patrol)` + `idle`.
 - 임무 중 새 cmd: 기존 임무를 대체(`mission_accepted` 재발행).
 - 경로가 비어 있으면(LLM fallback) 현재 위치→대상 기계 좌표 직선 경로를 장치가 생성.
 
