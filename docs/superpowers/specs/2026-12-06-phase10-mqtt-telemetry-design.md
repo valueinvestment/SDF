@@ -92,6 +92,12 @@
 저장소 루트: `docker-compose.yml`, `deploy/mosquitto/mosquitto.conf`.
 측정 스크립트: `apps/backend-sim/scripts/measure/e2e_latency.py`, `disconnect_latency.py`.
 
+추가 모듈: `telemetry/reconnect.py`(브리지·장치 링크·시뮬레이터 제어 연결이 공유하는 재연결 루프), `telemetry/factory.py`(환경변수 → Transport 생성), `apps/backend-sim/scripts/measure/stats.py`(백분위 계산, 테스트 대상).
+
+**고장 주입 빈도 유지**: 지금은 api 루프가 "한 번에 기계 1대, 60~120s 간격, 30s 지속"으로 고장을 낸다. 기계마다 독립 타이머를 두면 고장(=에이전트 체인 LLM 호출)이 기계 수만큼 늘어나므로, 같은 규칙의 스케줄러를 `Fleet`(시뮬레이터 프로세스)에 두고 `MachineDevice.start_fault()`를 호출한다. 고장은 여전히 장치 쪽에서 발생하고 api는 telemetry의 status로만 안다.
+
+**`DetailSimulator` 로봇 부분 제거**: `robot_path`는 store의 route에서 만들므로 `sync_robots`·`has_robot`·`get_robot_path`와 해당 테스트를 제거한다.
+
 **제거/교체**: `simulator/sensor_simulator.py`(`SensorSimulator`) → `devices.py`+`fleet.py`. `plugins/simulator_collector.py` → `telemetry/collector.py`. `plugins/installed.py`는 `DeviceStoreCollector`를 등록. 관련 테스트(`test_simulator.py`, `test_simulator_collector.py`, `test_installed.py`)는 새 모듈 기준으로 이관. `MACHINE_POSITIONS`/`ROBOT_POSITIONS`는 `simulator/fleet.py`의 `DEFAULT_ENTITIES`로 이동(`DetailSimulator` 초기값도 이것을 사용). 문서(`docs/ARCHITECTURE.md`, `HOW_TO_RUN.md`)의 해당 언급은 구현 마지막 태스크에서 갱신.
 
 ### 4.2 api 내부 변경
@@ -169,9 +175,13 @@
 | 단계 | 기준 | 지연(설정 기본값 기준, 예상치 — 실측은 §9) | 의미 |
 |---|---|---|---|
 | stale | telemetry 공백 `SDF_STALE_SEC` | ~1s | 화면 반응. 원인 불문(장치·네트워크·브로커) |
-| LWT | 브로커가 keepalive 1.5배 동안 무응답 감지 | ~7.5s (keepalive 5s) | 연결 단절 **확정** + retained로 늦게 붙은 구독자도 앎. 이후 운영 알람(11b)의 근거 |
+| LWT | 브로커가 DISCONNECT 없는 연결 종료를 감지 | 아래 두 경우로 나뉨 | 연결 단절 **확정** + retained로 늦게 붙은 구독자도 앎. 이후 운영 알람(11b)의 근거 |
 
-10Hz 텔레메트리에서는 stale이 먼저 반응하는 것이 정상이다. LWT는 "느려진 것인지, 끊긴 것인지"를 확정하고 retained 상태를 남기는 역할. 측정 (b)는 두 값을 모두 기록한다.
+LWT 발행 시점은 끊기는 방식에 따라 다르다(예상치, 실측은 §9):
+- **소켓이 닫히는 단절**(프로세스 crash·kill, 소켓 close): OS가 FIN/RST를 보내므로 브로커가 즉시 감지 → LWT가 stale보다 **먼저** 도착할 수 있다.
+- **소켓이 열린 채 멈추는 단절**(프로세스 hang, 네트워크 단절): 브로커는 `keepalive × 1.5` 동안 PINGREQ가 없어야 감지 → keepalive 5s면 ~7.5s. 이 구간을 stale(~1s)이 메운다.
+
+측정 (b)는 두 경우를 모두 재현해 stale·LWT 도착 시각을 각각 기록한다.
 
 ### 6.3 장치 수명 (시뮬레이터)
 
@@ -218,9 +228,10 @@ WS 메시지 스키마는 **추가만** 한다. CLAUDE.md 규칙("바꿔야 하�
 | `SensorSnapshot.srcTs?: Record<string, number>` | 선택 필드 추가 | 장치별 마지막 telemetry 발행 시각. 측정 (a)의 기준점. 기존 소비자는 무시 |
 
 렌더링 동작 변경:
-- `useThreeScene`에 `followReportedPose: boolean` 전달(연결 모드 `true`, 데모 모드 `false`).
-  - `true`: 클라이언트 순찰 waypoint를 쓰지 않고 `robotPosRef`(보고 위치)로만 보간. `robot_path`는 경로 선만 갱신(`updatePathLine`), 메시 이동용 `updateRobotPath`는 호출하지 않음.
-  - `false`(데모): 현재 동작 그대로.
+- `useThreeScene` 애니메이션 루프가 store의 `demoMode`를 읽어 분기(WS는 데모 모드가 아닐 때만 연결되므로 "데모 아님 = 서버가 위치의 주인").
+  - 데모 아님: 클라이언트 순찰 waypoint를 쓰지 않고 `robotPosRef`(보고 위치)로만 보간. 연결이 끊긴 동안은 마지막 보고 위치에 머문다. `robot_path`는 경로 선만 갱신(`updatePathLine`)하고, 메시를 움직이던 `updateRobotPath`는 호출처가 사라지므로 제거.
+  - 데모: 현재 동작 그대로(클라이언트 순찰).
+  - 이동 계산은 순수 함수 `lib/robotMotion.ts`로 분리해 vitest로 검증.
 - 로봇 재질: `status === "offline"`이면 회색. 기계는 기존 fallback으로 이미 회색 → `STATUS_COLORS`에 `offline`을 명시적으로 추가(의도 표현).
 - 보간 속도: 보고 위치와의 거리가 2 units 이상이면(재접속·홈 이동) 즉시 스냅, 아니면 지금 이동 속도로 보간.
 
@@ -235,16 +246,21 @@ WS 메시지 스키마는 **추가만** 한다. CLAUDE.md 규칙("바꿔야 하�
 - 비교 기준: 같은 스크립트를 `TELEMETRY_TRANSPORT=loopback`으로도 실행해 MQTT 경로가 추가한 지연을 분리.
 
 **(b) 단절 → offline 표시** — `scripts/measure/disconnect_latency.py`
-- 시나리오 1(장치 1대 crash): `sim/chaos {R1, crash}` 발행 직전 `t0` → WS에서 `robots.R1.status == "offline"` 첫 수신 `t_ui` → MQTT에서 `R1/status` offline(reason=lwt) 수신 `t_lwt`. 매 회 `revive` 후 정상 복귀 확인. 10회.
-- 시나리오 2(프로세스 kill): `docker kill sdf-simulator` 직전 `t0` → 모든 장치 offline 표시 `t_ui_all` → 모든 LWT 수신 `t_lwt_all`. 3회(매회 재기동).
-- keepalive 5s(기본)와 2s 두 조건.
+- 시나리오 `crash`(장치 1대, 소켓 close): `sim/chaos {R1, crash}` 발행 직전 `t0` → WS에서 `robots.R1.status == "offline"` 첫 수신 `t_ui` → MQTT에서 `R1/status` offline(reason=lwt) 수신 `t_lwt`. 매 회 `revive` 후 정상 복귀 확인. 10회.
+- 시나리오 `kill`(프로세스 전체, SIGKILL): `docker kill sdf-simulator` 직전 `t0` → 모든 장치 offline 표시 `t_ui` → 모든 장치 LWT 수신 `t_lwt`. 3회(매회 `docker start` 후 전 장치 복귀 대기).
+- 시나리오 `pause`(프로세스 hang, 소켓 유지): `docker pause sdf-simulator` 직전 `t0` → `t_ui`·`t_lwt` 동일 기준. 3회(매회 `docker unpause`).
+- `pause`는 keepalive 5s(기본)와 2s 두 조건(`SDF_DEVICE_KEEPALIVE`로 simulator 재기동). `crash`·`kill`은 keepalive와 무관하다는 예상을 5s 조건 결과로 확인.
 
 ## 10. 실행 환경
 
 - `docker-compose.yml`(루트): `mosquitto`(eclipse-mosquitto:2), `api`(`TELEMETRY_TRANSPORT=mqtt`, 8000 노출), `simulator`(`python -m simulator.mqtt_runner`, `SIM_CHAOS_ENABLED=1`). api·simulator는 같은 이미지. 프론트는 호스트에서 `pnpm dev`(`NEXT_PUBLIC_WS_URL` 기본값 그대로).
 - `deploy/mosquitto/mosquitto.conf`: `listener 1883`, `allow_anonymous true`(주석: 로컬 전용, 클라우드는 태스크 내부 전용 + Phase 11 spec), `persistence true`. 호스트 포트는 `127.0.0.1:1883`에만 바인딩(측정 스크립트용).
 - 의존성 추가: `aiomqtt`(api·simulator). 테스트 마커 `mqtt` 등록.
-- **Windows 위험**: aiomqtt(paho)는 `add_reader`를 쓰므로 Windows `ProactorEventLoop`에서 동작하지 않는다. plan 첫 태스크에서 Windows 로컬 실행(`TELEMETRY_TRANSPORT=mqtt` + uvicorn)에 Selector 루프 정책 적용 방법을 검증한다. 컨테이너(Linux)는 영향 없음. loopback 모드는 aiomqtt를 import하지 않는다(지연 import).
+- **Windows 위험**: aiomqtt(paho)는 `add_reader`를 쓰므로 Windows `ProactorEventLoop`에서 동작하지 않는다. 컨테이너(Linux)는 영향 없음. loopback 모드는 aiomqtt를 import하지 않는다(지연 import).
+  - 시뮬레이터·측정 스크립트: `asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)`(win32 한정).
+  - api: uvicorn은 `--reload`일 때 Windows에서도 Selector 루프를 쓴다(기존 `pnpm dev` 스크립트가 `--reload`). plan 첫 태스크에서 설치된 uvicorn 버전으로 이를 검증하고, 아니면 우회 방법을 문서화한다.
+  - MQTT 통합 테스트(`@pytest.mark.mqtt`)는 compose 컨테이너 안에서 실행(`SDF_MQTT_TEST_HOST` 미설정 시 skip).
+- **줄바꿈**: 이 저장소는 `core.autocrlf=true`. 컨테이너에 마운트되는 `deploy/**`는 `.gitattributes`로 LF 고정.
 - 로그 문자열은 ASCII만 사용(Windows cp949 콘솔 크래시 이력).
 
 ## 11. 대안 검토 메모 (면접 대비)
