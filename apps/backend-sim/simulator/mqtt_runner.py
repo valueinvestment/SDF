@@ -7,8 +7,10 @@ import asyncio
 import os
 import random
 import signal
+import socket
 import sys
 import time
+from collections import deque
 from contextlib import suppress
 from typing import Awaitable, Callable
 
@@ -21,13 +23,25 @@ from telemetry.topics import TopicError, chaos_topic, device_topic, entities_top
 
 MQTT_ERRORS = (aiomqtt.MqttError, OSError)
 
+# aiomqtt waits up to 10s by default even for QoS0 on a half-open socket.
+TELEMETRY_TIMEOUT = 1.0   # QoS0
+EVENT_TIMEOUT = 3.0       # QoS1 PUBACK
+STATUS_TIMEOUT = 1.5      # retained online/offline (QoS1)
+STOP_GRACE = 1.0          # per phase of a bounded task stop
+EVENT_QUEUE_MAX = 64
+
 
 def _ms(now: float) -> int:
     return int(now * 1000)
 
 
 class DeviceLink:
-    """One MQTT connection per simulated device, carrying that device's own LWT."""
+    """One MQTT connection per simulated device, carrying that device's own LWT.
+
+    publish() never blocks: it only enqueues. A per-session sender task drains the
+    outbound buffer, so a stuck socket on one device cannot stall the 10Hz tick for the
+    others. QoS0 telemetry keeps only the latest sample per channel; QoS1 events go to a
+    bounded FIFO that drops (and logs) its oldest entry when full."""
 
     def __init__(
         self,
@@ -43,6 +57,7 @@ class DeviceLink:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rand: Callable[[], float] = random.random,
         clock: Callable[[], float] = time.time,
+        grace: float = STOP_GRACE,
     ):
         self.site, self.kind, self.device_id = site, kind, device_id
         self._on_connected = on_connected
@@ -51,19 +66,38 @@ class DeviceLink:
             will=will, clean_session=True,
         ))
         self._sleep, self._rand, self._clock = sleep, rand, clock
+        self._grace = grace
+        self._identifier = f"sdf-{site}-{device_id}"
         self._status_topic = device_topic(site, kind, device_id, "status")
         self._client: aiomqtt.Client | None = None
         self._task: asyncio.Task | None = None
         self._down = True
+        # clear-flag of a stop() that found no live session: the next session (or a
+        # one-shot connect) announces offline before anything else.
+        self._pending_stop: bool | None = None
+        self._latest: dict[str, object] = {}          # QoS0: channel -> newest model
+        self._events: deque[tuple[str, object]] = deque()
+        self._event_queue_max = EVENT_QUEUE_MAX
+        self._wake = asyncio.Event()
+        self.dropped_events = 0
+        self.failed_publishes = 0
 
     @property
     def is_up(self) -> bool:
         return self._client is not None
 
+    @property
+    def queued_telemetry(self) -> int:
+        return len(self._latest)
+
+    def _log(self, msg: str) -> None:
+        print(f"[device {ascii(self.device_id)}] {msg}", flush=True)
+
     def start(self) -> None:
         if self._task is not None and not self._task.done():
             return
         self._down = False
+        self._pending_stop = None
         self._task = asyncio.create_task(reconnect_forever(
             self._session, label=f"device {self.device_id}", errors=MQTT_ERRORS,
             sleep=self._sleep, rand=self._rand, should_stop=lambda: self._down,
@@ -76,68 +110,168 @@ class DeviceLink:
             qos=1, retain=True,
         )
         try:
-            async with self._client_factory(f"sdf-{self.site}-{self.device_id}", will) as client:
+            async with self._client_factory(self._identifier, will) as client:
+                # Expose the client before announcing online: a stop() from here on sees it
+                # and queues offline *after* online on the same connection (no stale online).
+                self._client = client
+                if self._pending_stop is not None:
+                    await self._announce_offline(client, clear=self._pending_stop)
+                    self._pending_stop = None
+                    return
                 await client.publish(
                     self._status_topic,
                     encode(DeviceStatus(state="online", ts=_ms(self._clock()), reason="connect")),
-                    qos=1, retain=True,
+                    qos=1, retain=True, timeout=STATUS_TIMEOUT,
                 )
-                self._client = client
                 connected()
                 await self._on_connected(self)
-                # Iterating messages is what surfaces a dropped connection (aiomqtt raises
-                # MqttError here), so the reconnect loop notices. Machines subscribe to nothing;
-                # robots gain a cmd subscription in Phase 10b.
-                async for _message in client.messages:
-                    pass
+                # The reader is what surfaces a dropped connection (aiomqtt raises MqttError
+                # from the message iterator). Machines subscribe to nothing; robots gain a
+                # cmd subscription in Phase 10b.
+                reader = asyncio.create_task(self._read(client))
+                sender = asyncio.create_task(self._send_loop(client))
+                try:
+                    done, _ = await asyncio.wait({reader, sender}, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                finally:
+                    reader.cancel()
+                    sender.cancel()
+                    # The first outcome was already raised above; this only reaps the other.
+                    await asyncio.gather(reader, sender, return_exceptions=True)
         finally:
             self._client = None
+            self._latest.clear()   # stale by the next connect; events are kept (QoS1)
 
-    async def publish(self, channel: str, model, qos: int) -> bool:
-        client = self._client
-        if client is None:
-            return False
+    async def _read(self, client) -> None:
+        async for _message in client.messages:
+            pass
+
+    async def _send_loop(self, client) -> None:
+        while not self._down:
+            await self._wake.wait()
+            self._wake.clear()
+            while self._events and not self._down:
+                channel, model = self._events.popleft()
+                await self._send(client, channel, model, qos=1, timeout=EVENT_TIMEOUT)
+            latest, self._latest = self._latest, {}
+            for channel, model in latest.items():
+                if self._down:
+                    return
+                await self._send(client, channel, model, qos=0, timeout=TELEMETRY_TIMEOUT)
+
+    async def _send(self, client, channel: str, model, *, qos: int, timeout: float) -> None:
+        topic = device_topic(self.site, self.kind, self.device_id, channel)
         try:
-            await client.publish(device_topic(self.site, self.kind, self.device_id, channel), encode(model), qos=qos)
-        except aiomqtt.MqttError:
-            return False   # the session loop owns reconnecting; telemetry is QoS0 best effort
+            await client.publish(topic, encode(model), qos=qos, timeout=timeout)
+        except aiomqtt.MqttError as e:
+            # The session's reader owns reconnecting; QoS0 telemetry is best effort.
+            self.failed_publishes += 1
+            if qos > 0:
+                self._log(f"{channel} publish failed, event lost: {ascii(str(e))}")
+
+    def publish(self, channel: str, model, qos: int) -> bool:
+        """Enqueue for the sender task; never blocks. False if the link is not up."""
+        if self._client is None or self._down:
+            return False
+        if qos == 0:
+            self._latest[channel] = model
+        else:
+            if len(self._events) >= self._event_queue_max:
+                dropped_channel, dropped = self._events.popleft()
+                self.dropped_events += 1
+                self._log(f"outbound event queue full ({self._event_queue_max}); dropped oldest "
+                          f"{dropped_channel} {ascii(getattr(dropped, 'type', type(dropped).__name__))}")
+            self._events.append((channel, model))
+        self._wake.set()
         return True
+
+    def _discard_outbound(self) -> None:
+        self._latest.clear()
+        if self._events:
+            self._log(f"discarding {len(self._events)} unsent event(s) on stop")
+            self._events.clear()
+
+    async def _announce_offline(self, client, *, clear: bool) -> None:
+        try:
+            await client.publish(
+                self._status_topic,
+                encode(DeviceStatus(state="offline", ts=_ms(self._clock()), reason="shutdown")),
+                qos=1, retain=True, timeout=STATUS_TIMEOUT,
+            )
+            if clear:
+                await client.publish(self._status_topic, b"", qos=1, retain=True, timeout=STATUS_TIMEOUT)
+        except aiomqtt.MqttError as e:
+            self._log(f"shutdown publish failed (LWT covers it): {ascii(str(e))}")
+        else:
+            self._log("published offline(shutdown)" + (" and cleared retained status" if clear else ""))
 
     async def stop(self, clear: bool = False) -> None:
         """Graceful: announce offline(shutdown) ourselves, optionally clear the retained
         status (device removed), then DISCONNECT -- so the broker does not fire the LWT."""
         self._down = True
+        self._discard_outbound()
+        self._wake.set()   # let an idle sender observe _down and exit
         client = self._client
         if client is not None:
-            try:
-                await client.publish(
-                    self._status_topic,
-                    encode(DeviceStatus(state="offline", ts=_ms(self._clock()), reason="shutdown")),
-                    qos=1, retain=True,
-                )
-                if clear:
-                    await client.publish(self._status_topic, b"", qos=1, retain=True)
-            except aiomqtt.MqttError as e:
-                print(f"[device {ascii(self.device_id)}] shutdown publish failed (LWT covers it): {ascii(str(e))}", flush=True)
-        await self._cancel()
+            await self._announce_offline(client, clear=clear)
+            await self._finish(cancel=True)
+            return
+        # No live session, but a connect may be in flight: let it finish and announce
+        # offline first thing (see _session) instead of aborting it half-way.
+        self._pending_stop = clear
+        await self._finish(cancel=False)
+        if self._pending_stop is not None:
+            pending, self._pending_stop = self._pending_stop, None
+            if pending:
+                await self._clear_retained_once()
+
+    async def _clear_retained_once(self) -> None:
+        """Best effort: no session came up, but a retained status from an earlier run may
+        remain. Same client id, so a half-open leftover session is taken over."""
+        try:
+            async with asyncio.timeout(self._grace + 2 * STATUS_TIMEOUT):
+                async with self._client_factory(self._identifier, None) as client:
+                    await self._announce_offline(client, clear=True)
+        except (TimeoutError, *MQTT_ERRORS) as e:
+            self._log(f"could not clear retained status: {ascii(repr(e))}")
 
     async def crash(self) -> None:
         """Drop the TCP connection without DISCONNECT so the broker publishes the LWT."""
         self._down = True
+        self._discard_outbound()
+        self._wake.set()
         client = self._client
-        if client is not None:
-            # aiomqtt has no public "drop without DISCONNECT"; close paho's socket directly.
-            sock = client._client.socket()
-            if sock is not None:
-                sock.close()
-        await self._cancel()
+        if client is None:
+            await self._finish(cancel=True)
+            return
+        # aiomqtt has no public "drop without DISCONNECT". shutdown() rather than close():
+        # the fd stays valid under asyncio's reader and paho. The broker gets FIN (-> LWT);
+        # paho reads EOF and tears the connection down itself, ending the session.
+        sock = client._client.socket()
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError as e:
+                self._log(f"crash: socket already gone: {ascii(str(e))}")
+        await self._finish(cancel=False)
 
-    async def _cancel(self) -> None:
+    async def _finish(self, *, cancel: bool) -> None:
+        """End the session task within a bounded time, cancelling it if needed."""
         task, self._task = self._task, None
-        if task is not None:
+        if task is None:
+            return
+        if cancel:
             task.cancel()
-            with suppress(asyncio.CancelledError, *MQTT_ERRORS):
-                await task
+        await asyncio.wait({task}, timeout=self._grace)
+        if not task.done():
+            task.cancel()   # e.g. aiomqtt's DISCONNECT wait on a half-open socket
+            await asyncio.wait({task}, timeout=self._grace)
+        if not task.done():
+            self._log(f"session task did not stop within {2 * self._grace:.1f}s; abandoning it")
+            return
+        with suppress(asyncio.CancelledError, *MQTT_ERRORS):
+            task.result()   # anything else is a bug and propagates
 
 
 LinkFactory = Callable[[str, str, Callable[[DeviceLink], Awaitable[None]]], DeviceLink]
@@ -169,10 +303,8 @@ class SimulatorRunner:
                 continue
             valid.append(e)
         added, removed = self._fleet.reconcile(valid, self._clock())
-        for device_id in removed:
-            link = self._links.pop(device_id, None)
-            if link is not None:
-                await link.stop(clear=True)
+        gone = [link for link in (self._links.pop(d, None) for d in removed) if link is not None]
+        await asyncio.gather(*(link.stop(clear=True) for link in gone))
         for device_id in added:
             device = self._fleet.devices[device_id]
             link = self._link_factory(device.kind, device_id, self.on_link_connected)
@@ -193,7 +325,7 @@ class SimulatorRunner:
             return
         print(f"[simulator] chaos {cmd.action} {ascii(cmd.deviceId)}", flush=True)
         if cmd.action == "crash":
-            await link.crash()
+            await link.crash()   # bounded: returns within DeviceLink's grace
         else:
             link.start()
 
@@ -201,17 +333,19 @@ class SimulatorRunner:
         if link.kind == "robot":
             route = self._fleet.route_event(link.device_id, self._clock())
             if route is not None:
-                await link.publish("event", route, qos=1)
+                link.publish("event", route, qos=1)
 
     async def tick_once(self, now: float, dt: float) -> None:
+        # Enqueue only: each link's own sender task does the network I/O, so one stuck
+        # connection cannot delay the others.
         for _, device_id, telemetry in self._fleet.tick(now, dt):
             link = self._links.get(device_id)
             if link is not None and link.is_up:
-                await link.publish("telemetry", telemetry, qos=0)
+                link.publish("telemetry", telemetry, qos=0)
         for _, device_id, event in self._fleet.drain_events():
             link = self._links.get(device_id)
             if link is not None and link.is_up:
-                await link.publish("event", event, qos=1)
+                link.publish("event", event, qos=1)
 
     async def run_ticks(self) -> None:
         last = self._clock()
@@ -222,8 +356,9 @@ class SimulatorRunner:
             last = now
 
     async def shutdown(self) -> None:
-        for link in list(self._links.values()):
-            await link.stop(clear=False)
+        # Concurrently: every link's stop is bounded, so the whole fleet finishes well
+        # inside Docker's 10s SIGTERM grace.
+        await asyncio.gather(*(link.stop(clear=False) for link in list(self._links.values())))
 
     async def control_session(self, client_factory: Callable[[], aiomqtt.Client], connected: Callable[[], None]) -> None:
         async with client_factory() as client:
@@ -239,7 +374,32 @@ class SimulatorRunner:
                     await self.on_chaos(bytes(payload))
 
 
-async def main() -> None:
+async def supervise(control: asyncio.Task, ticks: asyncio.Task, stop: asyncio.Event,
+                    runner: SimulatorRunner) -> int:
+    """Wait for a stop request or for a worker task to die; shut down; return exit code.
+
+    control/ticks never finish on their own, so either finishing means the process would
+    otherwise be a zombie (connected, but no longer simulating or obeying commands)."""
+    stop_wait = asyncio.create_task(stop.wait())
+    done, _ = await asyncio.wait({control, ticks, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+    failed = False
+    for name, task in (("control", control), ("ticks", ticks)):
+        if task in done:
+            failed = True
+            exc = None if task.cancelled() else task.exception()
+            detail = ascii(repr(exc)) if exc is not None else "ended unexpectedly"
+            print(f"[simulator] {name} task died: {detail}", flush=True)
+    stop_wait.cancel()
+    ticks.cancel()
+    control.cancel()
+    # Control must be gone before links stop, or it could start/stop links mid-shutdown.
+    await asyncio.wait({control, ticks}, timeout=STOP_GRACE)
+    await runner.shutdown()
+    print("[simulator] stopped", flush=True)
+    return 1 if failed else 0
+
+
+async def main() -> int:
     site = os.environ.get("SDF_SITE", "local")
     host = os.environ.get("MQTT_HOST", "localhost")
     port = int(os.environ.get("MQTT_PORT", "1883"))
@@ -267,15 +427,12 @@ async def main() -> None:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
-    try:
-        await stop.wait()
-    finally:
-        control.cancel()
-        ticks.cancel()
-        await runner.shutdown()
-        print("[simulator] stopped", flush=True)
+    t0 = time.monotonic()
+    code = await supervise(control, ticks, stop, runner)
+    print(f"[simulator] shutdown took {time.monotonic() - t0:.2f}s (exit {code})", flush=True)
+    return code
 
 
 if __name__ == "__main__":
     # aiomqtt needs add_reader(), which Windows' default Proactor loop lacks.
-    asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None)
+    sys.exit(asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None))

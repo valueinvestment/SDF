@@ -1,6 +1,9 @@
+import asyncio
+import time
+
 import pytest
 from simulator.fleet import DEFAULT_ENTITIES, Fleet
-from simulator.mqtt_runner import SimulatorRunner
+from simulator.mqtt_runner import SimulatorRunner, supervise
 from telemetry.codec import ChaosCommand, FleetEntities, FleetEntity, encode
 
 
@@ -23,7 +26,7 @@ class FakeLink:
         self.calls.append("crash")
         self.is_up = False
 
-    async def publish(self, channel, model, qos):
+    def publish(self, channel, model, qos):   # non-blocking enqueue, like DeviceLink
         self.published.append((channel, model, qos))
         return True
 
@@ -116,3 +119,60 @@ async def test_shutdown_stops_every_link_without_clearing():
     await runner.on_entities(entities(FleetEntity(id="M1", kind="machine", x=0, z=0)))
     await runner.shutdown()
     assert links["M1"].calls == ["start", "stop(clear=False)"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_stops_links_concurrently():
+    runner, links = make()
+    await runner.on_entities(encode(FleetEntities(ts=1, entities=DEFAULT_ENTITIES)))
+
+    for link in links.values():
+        async def slow_stop(clear=False, link=link):
+            await asyncio.sleep(0.2)
+            link.calls.append(f"stop(clear={clear})")
+        link.stop = slow_stop
+    t0 = time.monotonic()
+    await runner.shutdown()
+    assert time.monotonic() - t0 < 0.5   # 8 links x 0.2s would be 1.6s sequentially
+    assert all(l.calls[-1] == "stop(clear=False)" for l in links.values())
+
+
+class RecordingRunner:
+    def __init__(self, order):
+        self.order = order
+
+    async def shutdown(self):
+        self.order.append("shutdown")
+
+
+@pytest.mark.asyncio
+async def test_supervise_exits_nonzero_when_a_task_dies(capsys):
+    order: list[str] = []
+
+    async def control():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            order.append("control cancelled")
+
+    async def ticks():
+        raise RuntimeError("tick bug")
+
+    code = await supervise(asyncio.create_task(control()), asyncio.create_task(ticks()),
+                           asyncio.Event(), RecordingRunner(order))
+    assert code == 1
+    assert order == ["control cancelled", "shutdown"]   # control is gone before links stop
+    assert "tick bug" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_supervise_clean_stop_exits_zero():
+    order: list[str] = []
+    stop = asyncio.Event()
+
+    async def forever():
+        await asyncio.Event().wait()
+
+    stop.set()
+    code = await supervise(asyncio.create_task(forever()), asyncio.create_task(forever()), stop, RecordingRunner(order))
+    assert code == 0 and order == ["shutdown"]
