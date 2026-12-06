@@ -232,7 +232,8 @@ WS 메시지 스키마는 **추가만** 한다. CLAUDE.md 규칙("바꿔야 하�
   - 데모 아님: 클라이언트 순찰 waypoint를 쓰지 않고 `robotPosRef`(보고 위치)로만 보간. 연결이 끊긴 동안은 마지막 보고 위치에 머문다. `robot_path`는 경로 선만 갱신(`updatePathLine`)하고, 메시를 움직이던 `updateRobotPath`는 호출처가 사라지므로 제거.
   - 데모: 현재 동작 그대로(클라이언트 순찰).
   - 이동 계산은 순수 함수 `lib/robotMotion.ts`로 분리해 vitest로 검증.
-- 로봇 재질: `status === "offline"`이면 회색. 기계는 기존 fallback으로 이미 회색 → `STATUS_COLORS`에 `offline`을 명시적으로 추가(의도 표현).
+- 로봇 재질: `status === "offline"`이면 회색. 기계: 구현 중 확인한 결과 3D 씬은 기계 status 색을 원래 적용하지 않았다(`getMachineMaterial` 미사용, 재질은 기계 간 공유). 그래서 offline 기계는 메시별로 공유 회색 재질로 교체하고 원래 재질을 userData에 보관했다가 복구(`setMachineOffline`). `STATUS_COLORS.offline` 추가.
+- 구현 중 발견한 기존 버그: `useWebSocket`이 `sensor_update`를 큐를 거치지 않고 즉시 적용하면서 `robotPosRef` 갱신이 죽은 코드가 되어 있었다(클라이언트 순찰이 가리고 있었음). `applySensorUpdate`로 추출해 즉시 경로에서 갱신.
 - 보간 속도: 보고 위치와의 거리가 2 units 이상이면(재접속·홈 이동) 즉시 스냅, 아니면 지금 이동 속도로 보간.
 
 ## 9. 측정 계획

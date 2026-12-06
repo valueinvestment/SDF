@@ -3352,7 +3352,7 @@ git commit -m "feat(phase10): add docker compose stack (mosquitto + api + simula
 - Create: `apps/host-twin/lib/robotMotion.ts`
 - Test: `apps/host-twin/__tests__/robotMotion.test.ts`, `apps/host-twin/__tests__/robotMaterial.test.ts`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `__tests__/robotMotion.test.ts`:
 
@@ -3426,12 +3426,12 @@ describe("robot / machine status colors", () => {
 })
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `pnpm --filter @sdf/host-twin test -- robotMotion robotMaterial`
 Expected: FAIL — `@/lib/robotMotion` not found / `getRobotMaterial` not exported.
 
-- [ ] **Step 3: Implement robotMotion**
+- [x] **Step 3: Implement robotMotion**
 
 `apps/host-twin/lib/robotMotion.ts`:
 
@@ -3485,7 +3485,7 @@ export function nextRobotPosition(args: {
 }
 ```
 
-- [ ] **Step 4: Robot material + offline machine color**
+- [x] **Step 4: Robot material + offline machine color**
 
 In `apps/host-twin/lib/threeHelpers.ts`, change `STATUS_COLORS` to:
 
@@ -3518,12 +3518,12 @@ export function buildRobotMesh(poolId: string): THREE.Mesh {
 }
 ```
 
-- [ ] **Step 5: Run the unit tests**
+- [x] **Step 5: Run the unit tests**
 
 Run: `pnpm --filter @sdf/host-twin test -- robotMotion robotMaterial`
 Expected: all PASS.
 
-- [ ] **Step 6: Use it in the scene**
+- [x] **Step 6: Use it in the scene**
 
 In `apps/host-twin/hooks/useThreeScene.ts`:
 - Add `getRobotMaterial` to the `@/lib/threeHelpers` import list, and add `import { nextRobotPosition } from "@/lib/robotMotion"`.
@@ -3558,7 +3558,7 @@ In `apps/host-twin/hooks/useWebSocket.ts`:
 In `apps/host-twin/app/page.tsx`:
 - Remove `updateRobotPath` from the `useThreeScene` destructuring and from the `useWebSocket(...)` argument list.
 
-- [ ] **Step 7: Types**
+- [x] **Step 7: Types**
 
 In `packages/types/src/index.ts`:
 
@@ -3572,16 +3572,16 @@ and in `SensorSnapshot` add after `robots`:
   srcTs?: Record<string, number>
 ```
 
-- [ ] **Step 8: Verify the frontend**
+- [x] **Step 8: Verify the frontend**
 
 Run: `pnpm --filter @sdf/host-twin typecheck && pnpm --filter @sdf/host-twin test && pnpm --filter @sdf/host-twin lint && pnpm --filter @sdf/types typecheck`
 Expected: all pass. `grep -rn "updateRobotPath" apps/host-twin --include=*.ts --include=*.tsx | grep -v node_modules` → no output.
 
-- [ ] **Step 9: Visual check against the compose stack**
+- [x] **Step 9: Visual check against the compose stack**
 
 With `docker compose up -d` running, start `pnpm --filter @sdf/host-twin dev`, open `http://localhost:3000` (use the `run` skill or Claude in Chrome). Confirm: robots move along their patrols; `docker compose kill simulator` turns all robots gray and frozen within a few seconds and machines gray; `docker compose start simulator` restores motion. Toggle demo mode: robots patrol client-side.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```bash
 git add packages/types/src/index.ts apps/host-twin/lib apps/host-twin/hooks apps/host-twin/app/page.tsx apps/host-twin/__tests__/robotMotion.test.ts apps/host-twin/__tests__/robotMaterial.test.ts
