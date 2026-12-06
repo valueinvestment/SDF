@@ -815,7 +815,7 @@ git commit -m "feat(agents): send dispatch over the transport, fall back to near
 **Files:**
 - Modify: `apps/backend-sim/tests/test_mqtt_integration.py`, `docs/ARCHITECTURE.md`, `HOW_TO_RUN.md`
 
-- [ ] **Step 1: Add the live round-trip test** (append to `tests/test_mqtt_integration.py`)
+- [x] **Step 1: Add the live round-trip test** (append to `tests/test_mqtt_integration.py`)
 
 ```python
 from telemetry.codec import DispatchCmd, decode  # noqa: E402
@@ -845,7 +845,7 @@ async def test_bridge_command_reaches_robot_link():
     await link.stop(clear=True)
 ```
 
-- [ ] **Step 2: Run it in compose**
+- [x] **Step 2: Run it in compose**
 
 ```bash
 docker compose up -d --build
@@ -853,15 +853,15 @@ docker compose run --rm -e SDF_MQTT_TEST_HOST=mosquitto api uv run --group dev p
 ```
 Expected: 4 PASS.
 
-- [ ] **Step 3: End-to-end observation**
+- [x] **Step 3: End-to-end observation**
 
 With the stack up and `pnpm --filter @sdf/host-twin dev` running, open `http://localhost:3000` and wait for the next automatic fault (scheduler: 60–120s). Confirm: the agent panel runs A→B→C; the chosen robot leaves its patrol, drives to the machine, stops (`arrived`), and resumes patrol after ~10s; `docker compose logs simulator | grep cmd` shows `accepted=True`. Then `docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"crash"}'` and confirm the next dispatch never selects R1 while it is gray. Revive with `"action":"revive"`. Without `ANTHROPIC_API_KEY`, agent B falls back to the nearest online robot with a straight-line path — that is expected and still exercises the command path.
 
-- [ ] **Step 4: Docs**
+- [x] **Step 4: Docs**
   - `docs/ARCHITECTURE.md`: add the dispatch flow (Agent B → `robot_dispatch` WS broadcast + `DispatchCmd` on `sdf/{site}/robot/{id}/cmd`, QoS 1, idempotent by `missionId`, clean device sessions → offline robots excluded) and the robot state machine (`idle` patrol → `dispatched` (1 tick) → `moving` → `arrived` (10s hold) → `idle`).
   - `HOW_TO_RUN.md`: how to watch commands: `docker exec sdf-mosquitto mosquitto_sub -v -t 'sdf/local/robot/+/cmd' -t 'sdf/local/robot/+/event'`.
 
-- [ ] **Step 5: Final verification**
+- [x] **Step 5: Final verification**
 
 ```bash
 cd apps/backend-sim && .venv/Scripts/python.exe -m pytest -q && cd ../..
@@ -870,7 +870,7 @@ pnpm --filter @sdf/host-twin typecheck && pnpm --filter @sdf/host-twin test && p
 ```
 All must pass. Walk spec §13 10b checklist and note the evidence for each item.
 
-- [ ] **Step 6: Commit and push**
+- [x] **Step 6: Commit and push**
 
 ```bash
 git add apps/backend-sim/tests/test_mqtt_integration.py docs/ARCHITECTURE.md HOW_TO_RUN.md
