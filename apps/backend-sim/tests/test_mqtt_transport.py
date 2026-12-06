@@ -1,7 +1,7 @@
 import asyncio
 import pytest
 import aiomqtt
-from telemetry.codec import DeviceStatus, FleetEntity, MachineTelemetry, RouteChanged, encode
+from telemetry.codec import DeviceStatus, DispatchCmd, FleetEntity, MachineTelemetry, RouteChanged, decode, encode
 from telemetry.factory import build_transport
 from telemetry.mqtt_transport import MqttTransport
 from telemetry.store import DeviceStateStore
@@ -31,7 +31,7 @@ class FakeClient:
     async def subscribe(self, topic, qos=0):
         self.subscribed.append((topic, qos))
 
-    async def publish(self, topic, payload, qos=0, retain=False):
+    async def publish(self, topic, payload, qos=0, retain=False, timeout=None):
         self.published.append((topic, payload, qos, retain))
 
     @property
@@ -198,3 +198,25 @@ def test_health_key_sets_match_between_transports():
     mqtt_keys = set(MqttTransport(DeviceStateStore(), site="local", host="x", client_factory=lambda: None).health())
     loop_keys = set(LoopbackTransport(DeviceStateStore(), seed=1).health())
     assert mqtt_keys == loop_keys and "handler_errors" in mqtt_keys
+
+
+@pytest.mark.asyncio
+async def test_send_dispatch_publishes_qos1_not_retained():
+    store = DeviceStateStore()
+    c = FakeClient(asyncio.Queue())
+    t = MqttTransport(store, site="local", host="x", client_factory=lambda: c)
+    cmd = DispatchCmd(missionId="m-1", targetMachineId="M1", path=[[1, 1]], issuedAt=5)
+    assert await t.send_dispatch("R1", cmd) is False          # not connected yet
+    await t.start()
+    for _ in range(50):
+        if t.broker_state == "connected":
+            break
+        await asyncio.sleep(0.01)
+    assert await t.send_dispatch("R1", cmd) is True
+    topic, payload, qos, retain = c.published[-1]
+    assert (topic, qos, retain) == ("sdf/local/robot/R1/cmd", 1, False)
+    assert decode(DispatchCmd, payload) == cmd
+    n = len(c.published)
+    assert await t.send_dispatch("R/1", cmd) is False         # not a usable topic level
+    assert len(c.published) == n
+    await t.stop()

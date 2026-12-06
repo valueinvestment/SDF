@@ -1,6 +1,6 @@
 import pytest
 from simulator.fleet import DEFAULT_ENTITIES
-from telemetry.codec import FleetEntity
+from telemetry.codec import DispatchCmd, FleetEntity
 from telemetry.factory import build_transport
 from telemetry.store import DeviceStateStore
 from telemetry.transport import LoopbackTransport, Transport
@@ -98,3 +98,16 @@ def test_factory_defaults_to_loopback_and_rejects_unknown():
     assert isinstance(build_transport({}, DeviceStateStore()), LoopbackTransport)
     with pytest.raises(ValueError):
         build_transport({"TELEMETRY_TRANSPORT": "carrier-pigeon"}, DeviceStateStore())
+
+
+@pytest.mark.asyncio
+async def test_loopback_dispatch_reaches_the_robot():
+    store = DeviceStateStore()
+    t = LoopbackTransport(store, seed=1, clock=lambda: 0.0)
+    await t.publish_entities(DEFAULT_ENTITIES)
+    cmd = DispatchCmd(missionId="m-1", targetMachineId="M1", path=[], issuedAt=0)
+    assert await t.send_dispatch("R2", cmd) is True
+    t.step(now=0.1, dt=0.1)
+    assert store.robots_snapshot()["R2"].status == "dispatched"
+    assert store.robot_path_detail("R2")["pathType"] == "dispatch"
+    assert await t.send_dispatch("M1", cmd) is False

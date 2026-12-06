@@ -4,7 +4,7 @@ from contextlib import suppress
 from typing import Callable, Protocol, runtime_checkable
 
 from simulator.fleet import Fleet
-from telemetry.codec import FleetEntity
+from telemetry.codec import DispatchCmd, FleetEntity
 from telemetry.store import DeviceStateStore
 
 
@@ -13,6 +13,7 @@ class Transport(Protocol):
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
     async def publish_entities(self, entities: list[FleetEntity]) -> None: ...
+    async def send_dispatch(self, robot_id: str, cmd: DispatchCmd) -> bool: ...
     def health(self) -> dict: ...
 
 
@@ -44,6 +45,9 @@ class LoopbackTransport:
     async def publish_entities(self, entities: list[FleetEntity]) -> None:
         self._store.set_known_devices({e.id: e.kind for e in entities})
         self._fleet.reconcile(entities, self._clock())
+
+    async def send_dispatch(self, robot_id: str, cmd: DispatchCmd) -> bool:
+        return self._fleet.dispatch(robot_id, cmd, self._clock())
 
     def step(self, now: float, dt: float) -> None:
         for kind, device_id, telemetry in self._fleet.tick(now, dt):

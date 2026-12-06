@@ -6,10 +6,12 @@ from typing import Awaitable, Callable
 
 import aiomqtt
 
-from telemetry.codec import FleetEntities, FleetEntity, decode_event, decode_status, decode_telemetry, encode
+from telemetry.codec import DispatchCmd, FleetEntities, FleetEntity, decode_event, decode_status, decode_telemetry, encode
 from telemetry.reconnect import reconnect_forever
 from telemetry.store import DeviceStateStore
-from telemetry.topics import TopicError, bridge_subscriptions, entities_topic, parse_device_topic
+from telemetry.topics import TopicError, bridge_subscriptions, device_topic, entities_topic, parse_device_topic
+
+DISPATCH_TIMEOUT = 3.0  # QoS1 PUBACK wait -- same budget as the simulator's EVENT_TIMEOUT
 
 
 def _as_bytes(payload) -> bytes:
@@ -133,6 +135,26 @@ class MqttTransport:
 
     async def _publish_entities(self, client) -> None:
         await client.publish(entities_topic(self._site), encode(self._entities), qos=1, retain=True)
+
+    async def send_dispatch(self, robot_id: str, cmd: DispatchCmd) -> bool:
+        """QoS 1, never retained: a reconnecting robot must not replay an old mission.
+        Devices use clean sessions, so a command for an offline robot is not queued --
+        Agent B never picks offline robots for that reason."""
+        try:
+            topic = device_topic(self._site, "robot", robot_id, "cmd")
+        except TopicError as e:
+            print(f"[mqtt-bridge] dispatch rejected: {ascii(str(e))}", flush=True)
+            return False
+        client = self._client
+        if client is None:
+            print(f"[mqtt-bridge] dispatch to {ascii(robot_id)} dropped: broker unavailable", flush=True)
+            return False
+        try:
+            await client.publish(topic, encode(cmd), qos=1, retain=False, timeout=DISPATCH_TIMEOUT)
+        except aiomqtt.MqttError as e:   # includes the PUBACK timeout
+            print(f"[mqtt-bridge] dispatch to {ascii(robot_id)} failed: {ascii(str(e))}", flush=True)
+            return False
+        return True
 
     def health(self) -> dict:
         return {
