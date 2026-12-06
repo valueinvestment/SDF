@@ -1,7 +1,7 @@
 import random
 
 from simulator.devices import MachineDevice, RobotDevice
-from telemetry.codec import FleetEntity, MachineTelemetry, RobotTelemetry, RouteChanged
+from telemetry.codec import DispatchCmd, FleetEntity, MachineTelemetry, RobotTelemetry, RouteChanged
 
 DEFAULT_ENTITIES: list[FleetEntity] = [
     FleetEntity(id="M1", kind="machine", x=3.0, z=3.0),
@@ -89,3 +89,12 @@ class Fleet:
     def route_event(self, device_id: str, now: float) -> RouteChanged | None:
         dev = self._devices.get(device_id)
         return dev.route_event(now) if isinstance(dev, RobotDevice) else None
+
+    def dispatch(self, robot_id: str, cmd: DispatchCmd, now: float) -> bool:
+        robot = self._devices.get(robot_id)
+        machine = self._devices.get(cmd.targetMachineId)
+        if not isinstance(robot, RobotDevice) or not isinstance(machine, MachineDevice):
+            print(f"[fleet] dispatch rejected robot={ascii(robot_id)} target={ascii(cmd.targetMachineId)}", flush=True)
+            return False
+        robot.dispatch(cmd, machine.home, now)
+        return True

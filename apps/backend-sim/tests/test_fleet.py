@@ -1,5 +1,5 @@
 from simulator.fleet import DEFAULT_ENTITIES, Fleet
-from telemetry.codec import FleetEntity, RouteChanged
+from telemetry.codec import DispatchCmd, FleetEntity, RouteChanged
 
 
 def ent(id, kind, x=0.0, z=0.0):
@@ -75,3 +75,24 @@ def test_removed_faulted_machine_releases_scheduler():
     f.tick(now=2.0, dt=0.1)            # notices M1 is gone, schedules next at 3.0
     out = f.tick(now=3.0, dt=0.1)
     assert [t.status for _, _, t in out] == ["fault"]
+
+
+def test_dispatch_resolves_target_machine_position():
+    f = Fleet(seed=1, now=0.0)
+    f.reconcile([ent("R9", "robot", 0, 0), ent("M1", "machine", 0, 3)], now=0.0)
+    f.drain_events()
+    cmd = DispatchCmd(missionId="m-1", targetMachineId="M1", path=[], issuedAt=0)
+    assert f.dispatch("R9", cmd, now=1.0) is True
+    _, _, accepted = f.drain_events()[0]
+    assert accepted.type == "mission_accepted"
+    assert f.devices["R9"]._waypoints[-1] == (0.0, 3.0)
+
+
+def test_dispatch_rejects_unknown_robot_or_machine():
+    f = Fleet(seed=1, now=0.0)
+    f.reconcile([ent("R9", "robot"), ent("M1", "machine")], now=0.0)
+    bad_target = DispatchCmd(missionId="m-1", targetMachineId="NOPE", path=[], issuedAt=0)
+    good = DispatchCmd(missionId="m-2", targetMachineId="M1", path=[], issuedAt=0)
+    assert f.dispatch("R9", bad_target, now=0.0) is False
+    assert f.dispatch("M1", good, now=0.0) is False      # a machine is not a robot
+    assert f.dispatch("R404", good, now=0.0) is False
