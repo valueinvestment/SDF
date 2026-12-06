@@ -44,6 +44,54 @@ def test_health_and_protocol():
     assert isinstance(t, Transport)
     h = t.health()
     assert h["transport"] == "loopback" and h["broker"] == "n/a" and h["reconnects"] == 0
+    assert h["invalid_msgs"] == 0 and h["unknown_device_msgs"] == 0
+
+
+def test_health_reports_unknown_device_msgs_from_store():
+    store = DeviceStateStore()
+    t = LoopbackTransport(store, seed=1)
+    store.on_status("machine", "GHOST", None)
+    assert store.unknown_device_msgs == 1
+    assert t.health()["unknown_device_msgs"] == 1
+
+
+class FlakyStore(DeviceStateStore):
+    def __init__(self):
+        super().__init__()
+        self.raised = False
+
+    def on_telemetry(self, kind, device_id, telemetry):
+        if not self.raised:
+            self.raised = True
+            raise RuntimeError("boom")
+        super().on_telemetry(kind, device_id, telemetry)
+
+
+@pytest.mark.asyncio
+async def test_run_loop_survives_a_failing_tick():
+    import asyncio
+    store = FlakyStore()
+    t = LoopbackTransport(store, seed=1, hz=100.0)
+    await t.publish_entities(DEFAULT_ENTITIES)
+    await t.start()
+    await asyncio.sleep(0.1)
+    assert store.raised
+    assert not t._task.done()         # the loop is still alive after the failing tick
+    await t.stop()
+    assert store.machine_states()     # later ticks still reached the store
+
+
+@pytest.mark.asyncio
+async def test_start_is_idempotent_while_running():
+    t = LoopbackTransport(DeviceStateStore(), seed=1, hz=100.0)
+    await t.start()
+    first = t._task
+    await t.start()
+    assert t._task is first
+    await t.stop()
+    await t.start()                   # restart after stop gets a fresh task
+    assert t._task is not None and t._task is not first
+    await t.stop()
 
 
 def test_factory_defaults_to_loopback_and_rejects_unknown():

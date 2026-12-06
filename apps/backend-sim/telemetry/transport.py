@@ -30,6 +30,8 @@ class LoopbackTransport:
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return  # already running -- a second loop would double-tick the fleet
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
@@ -54,8 +56,17 @@ class LoopbackTransport:
         while True:
             await asyncio.sleep(self._period)
             now = self._clock()
-            self.step(now, now - last)
+            try:
+                self.step(now, now - last)
+            except Exception as e:
+                # One bad tick must not kill the device loop for the life of the process.
+                print(f"[loopback] tick failed: {ascii(repr(e))}", flush=True)
             last = now
 
     def health(self) -> dict:
-        return {"transport": "loopback", "broker": "n/a", "reconnects": 0, **self._store.counts()}
+        return {
+            "transport": "loopback", "broker": "n/a", "reconnects": 0,
+            "invalid_msgs": 0,  # nothing is decoded in-process; key kept for parity with MQTT
+            "unknown_device_msgs": self._store.unknown_device_msgs,
+            **self._store.counts(),
+        }

@@ -56,6 +56,12 @@ def test_robot_patrol_loops():
     assert (t.x, t.y) == (5.5, 5.0)
 
 
+def test_long_tick_wraps_whole_laps_instead_of_stopping_short():
+    r = RobotDevice("R2", (5.0, 5.0), now=0.0)
+    t = r.tick(now=40.0, dt=40.0)   # 20 units on a 16-unit lap -> 4 units along
+    assert (t.x, t.y) == (9.0, 5.0)
+
+
 def test_degenerate_route_does_not_spin_forever():
     r = RobotDevice("R9", (0.0, 0.0), now=0.0)
     r._waypoints = [(0.0, 0.0), (0.0, 0.0)]   # all points identical

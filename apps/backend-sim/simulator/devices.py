@@ -107,7 +107,18 @@ class RobotDevice:
             heading=round(self.heading, 1), status=self.status,
         )
 
+    def _perimeter(self) -> float:
+        wps = self._waypoints
+        return sum(math.hypot(wps[(i + 1) % len(wps)][0] - x, wps[(i + 1) % len(wps)][1] - y)
+                   for i, (x, y) in enumerate(wps))
+
     def _advance(self, step: float, now: float) -> None:
+        # A patrol is a closed loop the robot is always on, so whole laps are a no-op:
+        # dropping them keeps step < one lap, which the bounded loop below always covers.
+        if self._path_type == "idle_patrol" and self._waypoints:
+            perimeter = self._perimeter()
+            if perimeter > 0:
+                step %= perimeter
         # Bounded loop: a route whose points coincide must not spin forever.
         for _ in range(len(self._waypoints) + 1):
             if step <= 0 or not self._waypoints:
