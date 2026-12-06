@@ -90,7 +90,11 @@ def decode(model_cls, raw: bytes):
 
 
 def decode_telemetry(kind: str, raw: bytes) -> MachineTelemetry | RobotTelemetry:
-    return decode(MachineTelemetry if kind == "machine" else RobotTelemetry, raw)
+    if kind == "machine":
+        return decode(MachineTelemetry, raw)
+    if kind == "robot":
+        return decode(RobotTelemetry, raw)
+    raise ValueError(f"unknown telemetry kind: {kind!r}")
 
 
 def decode_status(raw: bytes) -> DeviceStatus | None:

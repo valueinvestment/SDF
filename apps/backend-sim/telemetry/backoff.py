@@ -11,5 +11,5 @@ def backoff_delay(
 ) -> float:
     """attempt 0 -> ~1s, doubling up to `cap`, then +/- `jitter` so many clients
     reconnecting after a broker restart do not stampede in lockstep."""
-    raw = min(cap, base * (2 ** attempt))
+    raw = min(cap, base * (2 ** min(attempt, 32)))
     return raw * (1 - jitter + 2 * jitter * rand())

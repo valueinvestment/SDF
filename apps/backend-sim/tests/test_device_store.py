@@ -1,5 +1,7 @@
-from telemetry.codec import DeviceStatus, MachineTelemetry, RobotTelemetry, RouteChanged
-from telemetry.store import DeviceStateStore
+import typing
+
+from telemetry.codec import Arrived, DeviceStatus, MachineTelemetry, MissionAccepted, RobotTelemetry, RouteChanged
+from telemetry.store import DeviceStateStore, _Device
 
 
 class Clock:
@@ -79,6 +81,34 @@ def test_cleared_status_is_ignored():
     assert store.robots_snapshot()["R1"].status == "idle"
 
 
+def test_online_status_does_not_revive_a_device_gone_stale():
+    store, clock = make(stale=1.0)
+    store.on_telemetry("robot", "R1", robot())
+    clock.now += 2.0  # now stale
+    assert store.robots_snapshot()["R1"].status == "offline"
+    store.on_status("robot", "R1", DeviceStatus(state="online", ts=3, reason="connect"))
+    assert store.robots_snapshot()["R1"].status == "offline"
+
+
+def test_set_known_devices_same_id_different_kind_resets_state():
+    store, _ = make()
+    store.on_telemetry("machine", "M1", machine())
+    assert "M1" in store.machine_states()
+    store.set_known_devices({"M1": "robot", "R1": "robot"})
+    assert store.machine_states() == {}
+    assert store.robots_snapshot() == {}  # M1 is now a known robot but hasn't sent telemetry yet
+    store.on_telemetry("robot", "M1", robot())
+    assert "M1" in store.robots_snapshot()
+
+
+def test_staleness_uses_receive_time_not_device_ts():
+    store, clock = make(stale=1.0)
+    store.on_telemetry("machine", "M1", machine(ts=0))
+    assert store.machine_states()["M1"].status == "normal"
+    clock.now += 0.5
+    assert store.machine_states()["M1"].status == "normal"
+
+
 def test_removing_a_device_drops_its_state_and_keeps_others():
     store, _ = make()
     store.on_telemetry("machine", "M1", machine())
@@ -89,6 +119,13 @@ def test_removing_a_device_drops_its_state_and_keeps_others():
     assert store.machine_ids == []
 
 
+def test_counts_treats_never_heard_known_device_as_offline():
+    store, _ = make()
+    store.on_telemetry("machine", "M1", machine())
+    # R1 is known (see `make`) but has never sent telemetry.
+    assert store.counts() == {"devices_online": 1, "devices_offline": 1}
+
+
 def test_src_ts_and_counts():
     store, clock = make()
     store.on_telemetry("machine", "M1", machine(ts=11))
@@ -97,6 +134,17 @@ def test_src_ts_and_counts():
     assert store.counts() == {"devices_online": 2, "devices_offline": 0}
     clock.now += 5
     assert store.counts() == {"devices_online": 0, "devices_offline": 2}
+
+
+def test_on_event_is_annotated_with_device_event_union():
+    hints = typing.get_type_hints(DeviceStateStore.on_event)
+    assert hints["event"] == typing.Union[RouteChanged, MissionAccepted, Arrived]
+
+
+def test_is_offline_treats_never_received_as_offline():
+    store, _ = make()
+    dev = _Device(kind="machine", telemetry=None, rx_at=None)
+    assert store._is_offline(dev) is True
 
 
 def test_robot_path_detail_from_route():
@@ -113,3 +161,14 @@ def test_robot_path_detail_from_route():
         "pathType": "idle_patrol",
     }
     assert store.robot_path_detail("M1") is None
+
+
+def test_robot_path_detail_waypoints_are_a_copy():
+    store, _ = make()
+    store.on_telemetry("robot", "R1", robot(x=5, y=6))
+    store.on_event("robot", "R1", RouteChanged(ts=1, pathType="idle_patrol", waypoints=[[5, 6], [9, 6]]))
+    first = store.robot_path_detail("R1")
+    first["recommendedPath"][0][0] = 999.0
+    first["recommendedPath"].append([1, 1])
+    second = store.robot_path_detail("R1")
+    assert second["recommendedPath"] == [[5.0, 6.0], [9.0, 6.0]]

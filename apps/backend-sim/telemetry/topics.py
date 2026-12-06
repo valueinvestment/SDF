@@ -4,7 +4,7 @@ from dataclasses import dataclass
 KINDS = ("machine", "robot")
 DEVICE_CHANNELS = ("telemetry", "status", "event", "cmd")
 BRIDGE_CHANNELS = ("telemetry", "status", "event")
-_FORBIDDEN = frozenset("/+#")
+_FORBIDDEN = frozenset("/+#\0")
 
 
 class TopicError(ValueError):
@@ -19,13 +19,18 @@ class DeviceTopic:
     channel: str
 
 
+def _validate_topic_level(level: str, label: str) -> str:
+    if not level or any(ch in _FORBIDDEN for ch in level):
+        raise TopicError(f"{label} not usable as a topic level: {level!r}")
+    return level
+
+
 def validate_id(device_id: str) -> str:
-    if not device_id or any(ch in _FORBIDDEN for ch in device_id):
-        raise TopicError(f"device id not usable as a topic level: {device_id!r}")
-    return device_id
+    return _validate_topic_level(device_id, "device id")
 
 
 def device_topic(site: str, kind: str, device_id: str, channel: str) -> str:
+    _validate_topic_level(site, "site")
     if kind not in KINDS:
         raise TopicError(f"unknown kind: {kind!r}")
     if channel not in DEVICE_CHANNELS:
@@ -44,12 +49,15 @@ def parse_device_topic(topic: str) -> DeviceTopic:
 
 
 def entities_topic(site: str) -> str:
+    _validate_topic_level(site, "site")
     return f"sdf/{site}/fleet/entities"
 
 
 def chaos_topic(site: str) -> str:
+    _validate_topic_level(site, "site")
     return f"sdf/{site}/sim/chaos"
 
 
 def bridge_subscriptions(site: str) -> list[str]:
+    _validate_topic_level(site, "site")
     return [f"sdf/{site}/+/+/{channel}" for channel in BRIDGE_CHANNELS]

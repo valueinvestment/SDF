@@ -23,6 +23,11 @@ def test_device_never_reports_offline_itself():
         decode_telemetry("robot", raw)
 
 
+def test_decode_telemetry_rejects_unknown_kind():
+    with pytest.raises(ValueError):
+        decode_telemetry("drone", b'{"ts":1,"seq":1,"x":0,"y":0,"heading":0,"status":"idle"}')
+
+
 def test_missing_field_rejected():
     with pytest.raises(ValueError):
         decode_telemetry("machine", b'{"ts":1,"seq":1}')

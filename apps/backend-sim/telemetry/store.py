@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from simulator.models import MachineState, RobotState
-from telemetry.codec import DeviceStatus, MachineTelemetry, RobotTelemetry, RouteChanged
+from telemetry.codec import Arrived, DeviceStatus, MachineTelemetry, MissionAccepted, RobotTelemetry, RouteChanged
 
 
 @dataclass
@@ -58,7 +58,7 @@ class DeviceStateStore:
             dev.offline_reported = True
         # "online" alone never revives a device -- only fresh telemetry does (rule 5).
 
-    def on_event(self, kind: str, device_id: str, event) -> None:
+    def on_event(self, kind: str, device_id: str, event: RouteChanged | MissionAccepted | Arrived) -> None:
         dev = self._known(kind, device_id)
         if dev is None:
             return
@@ -66,6 +66,8 @@ class DeviceStateStore:
             dev.route = event
 
     def _is_offline(self, dev: _Device) -> bool:
+        if dev.rx_at is None:
+            return True
         return dev.offline_reported or self._clock() - dev.rx_at > self._stale_sec
 
     def _heard(self, kind: str):
@@ -107,13 +109,14 @@ class DeviceStateStore:
         return {
             "robotId": robot_id,
             "currentPos": [dev.telemetry.x, dev.telemetry.y],
-            "recommendedPath": dev.route.waypoints,
+            "recommendedPath": [list(p) for p in dev.route.waypoints],
             "targetEntityId": dev.route.targetEntityId,
             "eta": dev.route.eta,
             "pathType": dev.route.pathType,
         }
 
     def counts(self) -> dict[str, int]:
+        """Known devices that have never sent telemetry count as offline, same as stale/reported ones."""
         online = sum(
             1 for dev in self._devices.values()
             if dev.telemetry is not None and not self._is_offline(dev)

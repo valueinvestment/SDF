@@ -60,6 +60,24 @@ async def test_unlisted_errors_propagate():
 
 
 @pytest.mark.asyncio
+async def test_should_stop_during_sleep_exits_without_extra_on_retry():
+    stop = {"flag": False}
+    retries = []
+
+    async def session(connected):
+        raise Boom("down")
+
+    async def fake_sleep(d):
+        stop["flag"] = True  # should_stop flips while "inside" the sleep
+
+    await reconnect_forever(
+        session, label="t", errors=(Boom,), sleep=fake_sleep, rand=lambda: 0.5,
+        on_retry=lambda: retries.append(1), should_stop=lambda: stop["flag"],
+    )
+    assert len(retries) == 1  # the retry before the sleep that flips the flag; no further retry
+
+
+@pytest.mark.asyncio
 async def test_cancellation_stops_the_loop():
     async def session(connected):
         await asyncio.sleep(10)
