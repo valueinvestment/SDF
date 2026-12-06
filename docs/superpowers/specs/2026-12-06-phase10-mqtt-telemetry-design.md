@@ -192,7 +192,7 @@ LWT 발행 시점은 끊기는 방식에 따라 다르다(예상치, 실측은 �
 
 ### 6.4 chaos (측정·장애 훈련)
 
-- `crash`: 해당 장치의 소켓을 DISCONNECT 없이 닫는다(paho 공개 API `Client.socket()`의 소켓 close) → 브로커는 keepalive 만료 후 LWT 발행. 장치는 `revive`까지 재접속하지 않는다.
+- `crash`: 해당 장치의 TCP 연결을 DISCONNECT 없이 끊는다(`socket.shutdown(SHUT_RDWR)`) → 브로커가 FIN을 받아 **즉시** LWT 발행(keepalive 만료를 기다리지 않음, §6.2). 장치는 `revive`까지 재접속하지 않는다.
 - `revive`: 정상 생성 절차로 재접속.
 - `SIM_CHAOS_ENABLED`가 꺼져 있으면 무시하고 로그만 남긴다.
 - 프로세스 전체 단절은 chaos가 아니라 `docker kill`(SIGKILL)로 재현.

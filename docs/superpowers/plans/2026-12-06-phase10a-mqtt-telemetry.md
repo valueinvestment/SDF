@@ -3119,7 +3119,7 @@ git commit -m "feat(simulator): add MQTT simulator process with per-device links
 **Files:**
 - Create: `apps/backend-sim/Dockerfile`, `apps/backend-sim/.dockerignore`, `docker-compose.yml`, `deploy/mosquitto/mosquitto.conf`, `apps/backend-sim/tests/test_mqtt_integration.py`
 
-- [ ] **Step 1: Write the integration tests (skipped locally)**
+- [x] **Step 1: Write the integration tests (skipped locally)**
 
 `tests/test_mqtt_integration.py`:
 
@@ -3219,12 +3219,12 @@ async def test_bridge_receives_telemetry_and_retains_entities():
     await bridge.stop()
 ```
 
-- [ ] **Step 2: Confirm they skip locally**
+- [x] **Step 2: Confirm they skip locally**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_mqtt_integration.py -v`
 Expected: 3 SKIPPED ("set SDF_MQTT_TEST_HOST").
 
-- [ ] **Step 3: Container files**
+- [x] **Step 3: Container files**
 
 `apps/backend-sim/Dockerfile`:
 
@@ -3315,19 +3315,19 @@ services:
         condition: service_started
 ```
 
-- [ ] **Step 4: Build and start**
+- [x] **Step 4: Build and start**
 
 Run: `docker compose up -d --build`
 Then: `docker compose ps` — expected: three services `running` (mosquitto `healthy`).
 Then: `curl -s http://localhost:8000/health`
 Expected: `"telemetry": {"transport": "mqtt", "broker": "connected", ... "devices_online": 8, "devices_offline": 0}` (allow ~5s after start). If `devices_online` stays 0, inspect `docker compose logs simulator api` before changing code.
 
-- [ ] **Step 5: Run the integration tests inside compose**
+- [x] **Step 5: Run the integration tests inside compose**
 
 Run: `docker compose run --rm -e SDF_MQTT_TEST_HOST=mosquitto api uv run --group dev pytest -m mqtt -v`
 Expected: 3 PASS. If `test_crash_triggers_lwt_offline` fails, debug `DeviceLink.crash()` against the installed aiomqtt (Task 1 Step 2 output) — do not weaken the assertion.
 
-- [ ] **Step 6: Broker-outage drill (manual, record observations for Task 16)**
+- [x] **Step 6: Broker-outage drill (manual, record observations for Task 16)**
 
 ```bash
 docker compose stop mosquitto
@@ -3336,7 +3336,7 @@ docker compose start mosquitto
 sleep 10; curl -s http://localhost:8000/health   # expect broker "connected", devices_online 8
 ```
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add apps/backend-sim/Dockerfile apps/backend-sim/.dockerignore docker-compose.yml deploy/mosquitto/mosquitto.conf apps/backend-sim/tests/test_mqtt_integration.py
