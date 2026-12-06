@@ -6,6 +6,7 @@ services:
       - "127.0.0.1:1883:1883"   # host access for measurement scripts only
     volumes:
       - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data   # retained status/entities + bridge session survive recreate
     healthcheck:
       test: ["CMD", "mosquitto_sub", "-t", "$$SYS/broker/version", "-C", "1", "-W", "3"]
       interval: 5s
@@ -16,6 +17,7 @@ services:
     build: ./apps/backend-sim
     image: sdf-backend:local
     container_name: sdf-api
+    restart: unless-stopped
     env_file:
       - path: ./apps/backend-sim/.env
         required: false
@@ -24,7 +26,7 @@ services:
       MQTT_HOST: mosquitto
       SDF_SITE: local
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       mosquitto:
         condition: service_healthy
@@ -32,14 +34,16 @@ services:
   simulator:
     image: sdf-backend:local
     container_name: sdf-simulator
+    restart: unless-stopped   # also restarts after a non-zero exit (dead control/tick task)
     command: ["python", "-m", "simulator.mqtt_runner"]
     environment:
       MQTT_HOST: mosquitto
       SDF_SITE: local
       SIM_CHAOS_ENABLED: "1"
       SDF_DEVICE_KEEPALIVE: ${SDF_DEVICE_KEEPALIVE:-5}
-    depends_on:
+    depends_on:   # entities arrive on a retained topic, so no ordering on api is needed
       mosquitto:
         condition: service_healthy
-      api:
-        condition: service_started
+
+volumes:
+  mosquitto-data:

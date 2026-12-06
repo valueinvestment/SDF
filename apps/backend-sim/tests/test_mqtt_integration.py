@@ -90,4 +90,9 @@ async def test_bridge_receives_telemetry_and_retains_entities():
                 return
         await asyncio.wait_for(first(), timeout=5)
         assert got[0].retain
+        await pub.publish(entities_topic(s), b"", qos=1, retain=True)   # drop the per-test retained entities
     await bridge.stop()
+    # The bridge's persistent session (one id per test site) would otherwise linger until
+    # mosquitto's persistent_client_expiration (1h); a clean-session connect drops it now.
+    async with aiomqtt.Client(HOST, identifier=f"sdf-bridge-{s}", clean_session=True):
+        pass
