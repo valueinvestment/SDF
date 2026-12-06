@@ -3,7 +3,6 @@ import json
 import re
 from dataclasses import dataclass, field
 from anthropic import AsyncAnthropic
-from simulator.sensor_simulator import MACHINE_POSITIONS, ROBOT_POSITIONS
 from agents.agent_a import AnomalyReport
 
 @dataclass
@@ -31,11 +30,11 @@ def parse_agent_b_response(text: str) -> DispatchPlan:
 
 async def run_agent_b(
     machine_id: str,
+    machine_pos: tuple[float, float],
     report: AnomalyReport,
     robot_states: dict,
     client: AsyncAnthropic,
 ) -> DispatchPlan:
-    machine_pos = MACHINE_POSITIONS[machine_id]
     idle_robots = [
         {"id": rid, "x": robot_states[rid]["x"], "y": robot_states[rid]["y"]}
         for rid in robot_states

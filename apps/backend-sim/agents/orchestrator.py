@@ -4,16 +4,16 @@ import os
 from anthropic import AsyncAnthropic
 from gateway.event_bus import EventBus
 from gateway.ws_gateway import WebSocketGateway
-from simulator.sensor_simulator import SensorSimulator
+from telemetry.snapshot import LatestSnapshot
 from agents.agent_a import run_agent_a
 from agents.agent_b import run_agent_b
 from agents.agent_c import run_agent_c
 
 class AgentOrchestrator:
-    def __init__(self, bus: EventBus, gateway: WebSocketGateway, simulator: SensorSimulator, detail_sim=None):
+    def __init__(self, bus: EventBus, gateway: WebSocketGateway, latest: LatestSnapshot, detail_sim=None):
         self._bus = bus
         self._gateway = gateway
-        self._simulator = simulator
+        self._latest = latest
         self._detail_sim = detail_sim
         self._client = AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
         self._running = False
@@ -60,14 +60,14 @@ class AgentOrchestrator:
         })
 
         await self._emit("A", "running")
-        snapshot = self._simulator.tick()
-        if machine_id not in snapshot.machines:
+        snapshot = self._latest.get()
+        if snapshot is None or machine_id not in snapshot.machines:
             await self._emit("A", "error", "Machine no longer exists")
             return
+        machine = snapshot.machines[machine_id]
         history = [
-            {"ts": snapshot.ts, "vibration": snapshot.machines[machine_id].vibration,
-             "temperature": snapshot.machines[machine_id].temperature,
-             "current": snapshot.machines[machine_id].current}
+            {"ts": snapshot.ts, "vibration": machine.vibration,
+             "temperature": machine.temperature, "current": machine.current}
         ]
         report = await run_agent_a(machine_id, history, self._client)
         await self._emit("A", "complete" if not report.fallback else "error",
@@ -87,9 +87,13 @@ class AgentOrchestrator:
                     self._detail_sim.inject_component_fault(machine_id, part)
 
         await self._emit("B", "running")
+        machine_pos = self._gateway.get_entity_position(machine_id)
+        if machine_pos is None:
+            await self._emit("B", "error", "Machine position unknown")
+            return
         robot_states = {rid: {"x": r.x, "y": r.y, "status": r.status}
                         for rid, r in snapshot.robots.items()}
-        dispatch = await run_agent_b(machine_id, report, robot_states, self._client)
+        dispatch = await run_agent_b(machine_id, machine_pos, report, robot_states, self._client)
         await self._emit("B", "complete" if not dispatch.fallback else "error",
                          f"Dispatching {dispatch.robotId} → {machine_id} (ETA {dispatch.eta_seconds:.0f}s)")
 
