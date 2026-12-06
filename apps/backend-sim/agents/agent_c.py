@@ -4,6 +4,7 @@ import re
 from anthropic import AsyncAnthropic
 from agents.agent_a import AnomalyReport
 from agents.agent_b import DispatchPlan
+from agents.console import console_safe as _console_safe
 
 def parse_agent_c_response(text: str) -> dict:
     match = re.search(r'\{.*\}', text, re.DOTALL)
@@ -60,14 +61,14 @@ Return ONLY valid JSON (no extra text):
 
     try:
         async with asyncio.timeout(60):
-            print(f"\n[Agent C] REQUEST machine={machine_id}\n{prompt}\n")
+            print(f"\n[Agent C] REQUEST machine={machine_id}\n{_console_safe(prompt)}\n")
             response = await client.messages.create(
                 model="claude-sonnet-4-6",
                 max_tokens=512,
                 messages=[{"role": "user", "content": prompt}],
             )
             raw = response.content[0].text
-            print(f"[Agent C] RESPONSE\n{raw}\n")
+            print(f"[Agent C] RESPONSE\n{_console_safe(raw)}\n")
             return parse_agent_c_response(raw)
     except Exception:
         return {

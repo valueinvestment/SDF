@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from anthropic import AsyncAnthropic
 from agents.agent_a import AnomalyReport
 from simulator.devices import ROBOT_SPEED, dispatch_route, route_length
+from agents.console import console_safe as _console_safe
 
 @dataclass
 class DispatchPlan:
@@ -121,14 +122,14 @@ Return ONLY valid JSON:
 
     try:
         async with asyncio.timeout(60):
-            print(f"\n[Agent B] REQUEST machine={machine_id}\n{prompt}\n")
+            print(f"\n[Agent B] REQUEST machine={machine_id}\n{_console_safe(prompt)}\n")
             response = await client.messages.create(
                 model="claude-sonnet-4-6",
                 max_tokens=256,
                 messages=[{"role": "user", "content": prompt}],
             )
             raw = response.content[0].text
-            print(f"[Agent B] RESPONSE\n{raw}\n")
+            print(f"[Agent B] RESPONSE\n{_console_safe(raw)}\n")
             plan = parse_agent_b_response(raw, fallback_id, default_eta=fallback_eta)
     except Exception:
         return fallback()
