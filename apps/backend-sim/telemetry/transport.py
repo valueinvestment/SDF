@@ -67,6 +67,7 @@ class LoopbackTransport:
         return {
             "transport": "loopback", "broker": "n/a", "reconnects": 0,
             "invalid_msgs": 0,  # nothing is decoded in-process; key kept for parity with MQTT
+            "handler_errors": 0,
             "unknown_device_msgs": self._store.unknown_device_msgs,
             **self._store.counts(),
         }

@@ -140,3 +140,61 @@ async def test_publish_entities_while_connected_goes_out_immediately():
 def test_factory_builds_mqtt_transport():
     t = build_transport({"TELEMETRY_TRANSPORT": "mqtt", "MQTT_HOST": "broker", "SDF_SITE": "s1"}, DeviceStateStore())
     assert isinstance(t, MqttTransport)
+
+
+class ExplodingStore(DeviceStateStore):
+    def on_telemetry(self, kind, device_id, telemetry):
+        raise RuntimeError("store bug")
+
+
+@pytest.mark.asyncio
+async def test_store_exception_is_counted_and_does_not_kill_the_bridge():
+    store = ExplodingStore()
+    store.set_known_devices({"M1": "machine", "R1": "robot"})
+    inbox: asyncio.Queue = asyncio.Queue()
+    c = FakeClient(inbox)
+    t = MqttTransport(store, site="local", host="x", client_factory=lambda: c)
+    await t.start()
+    await inbox.put(FakeMessage("sdf/local/machine/M1/telemetry", machine_payload()))
+    await inbox.put(FakeMessage("sdf/local/robot/R1/status", encode(DeviceStatus(state="offline", ts=1, reason="lwt"))))
+    for _ in range(50):
+        if store._devices["R1"].offline_reported:
+            break
+        await asyncio.sleep(0.01)
+    assert store._devices["R1"].offline_reported    # later messages still processed
+    assert not t._task.done()
+    h = t.health()
+    assert h["handler_errors"] == 1 and h["invalid_msgs"] == 0
+    await t.stop()
+
+
+class StopLoop(Exception):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_broker_state_stays_reconnecting_when_subscribe_fails():
+    states_at_subscribe: list[str] = []
+    t: MqttTransport
+
+    class RejectingSubscribeClient(FakeClient):
+        async def subscribe(self, topic, qos=0):
+            states_at_subscribe.append(t.broker_state)
+            raise aiomqtt.MqttError("not authorized")
+
+    async def fake_sleep(d):
+        raise StopLoop   # end the reconnect loop after the first failed session
+
+    t = MqttTransport(DeviceStateStore(), site="local", host="x",
+                      client_factory=lambda: RejectingSubscribeClient(asyncio.Queue()), sleep=fake_sleep)
+    await t.start()
+    with pytest.raises(StopLoop):
+        await t._task
+    assert states_at_subscribe == ["reconnecting"]   # not "connected" before SUBSCRIBE succeeded
+
+
+def test_health_key_sets_match_between_transports():
+    from telemetry.transport import LoopbackTransport
+    mqtt_keys = set(MqttTransport(DeviceStateStore(), site="local", host="x", client_factory=lambda: None).health())
+    loop_keys = set(LoopbackTransport(DeviceStateStore(), seed=1).health())
+    assert mqtt_keys == loop_keys and "handler_errors" in mqtt_keys

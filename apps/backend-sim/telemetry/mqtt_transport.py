@@ -53,6 +53,7 @@ class MqttTransport:
         self.broker_state = "reconnecting"
         self.reconnects = 0
         self.invalid_msgs = 0
+        self.handler_errors = 0
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
@@ -76,9 +77,9 @@ class MqttTransport:
         try:
             async with self._client_factory() as client:
                 self._client = client
-                self.broker_state = "connected"
                 for topic in bridge_subscriptions(self._site):
                     await client.subscribe(topic, qos=1)
+                self.broker_state = "connected"
                 connected()   # reset backoff only once subscriptions succeeded (a broker that
                               # accepts CONNECT but rejects SUBSCRIBE must not be hammered at 1s)
                 print("[mqtt-bridge] connected", flush=True)
@@ -100,13 +101,23 @@ class MqttTransport:
             return
         try:
             if info.channel == "telemetry":
-                self._store.on_telemetry(info.kind, info.device_id, decode_telemetry(info.kind, payload))
+                apply, decoded = self._store.on_telemetry, decode_telemetry(info.kind, payload)
             elif info.channel == "status":
-                self._store.on_status(info.kind, info.device_id, decode_status(payload))
+                apply, decoded = self._store.on_status, decode_status(payload)
             elif info.channel == "event":
-                self._store.on_event(info.kind, info.device_id, decode_event(payload))
+                apply, decoded = self._store.on_event, decode_event(payload)
+            else:
+                return
         except ValueError:
             self.invalid_msgs += 1
+            return
+        try:
+            apply(info.kind, info.device_id, decoded)
+        except Exception as e:
+            # Per-message boundary: one message the store cannot apply must not kill the
+            # bridge task (that would freeze every device). Surfaced via health().handler_errors.
+            self.handler_errors += 1
+            print(f"[mqtt-bridge] store rejected {ascii(topic)}: {ascii(repr(e))}", flush=True)
 
     async def publish_entities(self, entities: list[FleetEntity]) -> None:
         self._store.set_known_devices({e.id: e.kind for e in entities})
@@ -129,6 +140,7 @@ class MqttTransport:
             "broker": self.broker_state,
             "reconnects": self.reconnects,
             "invalid_msgs": self.invalid_msgs,
+            "handler_errors": self.handler_errors,
             "unknown_device_msgs": self._store.unknown_device_msgs,
             **self._store.counts(),
         }
