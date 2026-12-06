@@ -3596,7 +3596,7 @@ git commit -m "feat(host-twin): render backend-reported robot poses, gray out of
 - Create: `apps/backend-sim/scripts/__init__.py`, `scripts/measure/__init__.py` (both empty), `scripts/measure/stats.py`, `scripts/measure/e2e_latency.py`, `scripts/measure/disconnect_latency.py`
 - Test: `apps/backend-sim/tests/test_measure_stats.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import pytest
@@ -3619,12 +3619,12 @@ def test_summarize():
     assert summarize([1.0, 2.0, 3.0, 4.0]) == {"n": 4, "min": 1.0, "p50": 2.0, "p95": 4.0, "max": 4.0}
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_measure_stats.py -v`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement stats**
+- [x] **Step 3: Implement stats**
 
 `scripts/measure/stats.py`:
 
@@ -3651,12 +3651,12 @@ def summarize(values: list[float]) -> dict:
     }
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_measure_stats.py -v`
 Expected: PASS.
 
-- [ ] **Step 5: e2e latency script**
+- [x] **Step 5: e2e latency script**
 
 `scripts/measure/e2e_latency.py`:
 
@@ -3728,7 +3728,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-- [ ] **Step 6: Disconnect latency script**
+- [x] **Step 6: Disconnect latency script**
 
 `scripts/measure/disconnect_latency.py`:
 
@@ -3891,7 +3891,7 @@ if __name__ == "__main__":
     asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None)
 ```
 
-- [ ] **Step 7: Suite + commit**
+- [x] **Step 7: Suite + commit**
 
 Run: `.venv/Scripts/python.exe -m pytest -q` → all PASS.
 
@@ -3909,7 +3909,7 @@ git commit -m "feat(measure): add e2e latency and disconnect latency measurement
 
 Rules: copy numbers only from script output. Anything not run is written as `미측정` with the reason. Use the condition block below verbatim with real values filled in from the commands shown.
 
-- [ ] **Step 1: Capture conditions**
+- [x] **Step 1: Capture conditions**
 
 ```bash
 git rev-parse --short HEAD; docker --version; docker compose version
@@ -3917,14 +3917,14 @@ docker exec sdf-mosquitto mosquitto -h | head -1
 powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
 ```
 
-- [ ] **Step 2: (a) MQTT path**
+- [x] **Step 2: (a) MQTT path**
 
 ```bash
 docker compose up -d --build
 apps/backend-sim/.venv/Scripts/python.exe apps/backend-sim/scripts/measure/e2e_latency.py --label mqtt --duration 60 --runs 3 --out docs/measurements/raw/phase10-e2e-mqtt.csv
 ```
 
-- [ ] **Step 3: (a) loopback baseline**
+- [x] **Step 3: (a) loopback baseline**
 
 ```bash
 docker compose stop api simulator
@@ -3933,7 +3933,7 @@ cd ../.. && apps/backend-sim/.venv/Scripts/python.exe apps/backend-sim/scripts/m
 ```
 Stop the local uvicorn afterwards (kill the PID on port 8000), then `docker compose start api simulator`.
 
-- [ ] **Step 4: (b) crash, kill, pause at keepalive 5**
+- [x] **Step 4: (b) crash, kill, pause at keepalive 5**
 
 ```bash
 M=apps/backend-sim/scripts/measure/disconnect_latency.py; P=apps/backend-sim/.venv/Scripts/python.exe; O=docs/measurements/raw/phase10-disconnect.csv
@@ -3942,7 +3942,7 @@ $P $M --scenario kill  --trials 3  --keepalive 5 --out $O
 $P $M --scenario pause --trials 3  --keepalive 5 --out $O
 ```
 
-- [ ] **Step 5: (b) pause at keepalive 2**
+- [x] **Step 5: (b) pause at keepalive 2**
 
 ```bash
 SDF_DEVICE_KEEPALIVE=2 docker compose up -d simulator
@@ -3950,7 +3950,7 @@ $P $M --scenario pause --trials 3 --keepalive 2 --out $O
 docker compose up -d simulator    # back to the default keepalive
 ```
 
-- [ ] **Step 6: Write `docs/measurements/phase10.md`**
+- [x] **Step 6: Write `docs/measurements/phase10.md`**
 
 Structure (fill every `<...>` from Steps 1–5 output; never estimate):
 
@@ -3985,7 +3985,7 @@ Structure (fill every `<...>` from Steps 1–5 output; never estimate):
 <what /health reported during and after the outage; durations only if measured>
 ```
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add docs/measurements
