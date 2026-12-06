@@ -60,7 +60,12 @@ class WebSocketGateway:
             return
         t = msg.get("type")
         if t == "subscribe_detail":
-            self._detail_subscriptions[ws] = msg["payload"]["entityId"]
+            payload = msg.get("payload")
+            entity_id = payload.get("entityId") if isinstance(payload, dict) else None
+            if not isinstance(entity_id, str):
+                print(f"[gateway] subscribe_detail ignored: bad payload {ascii(payload)[:200]}", flush=True)
+                return
+            self._detail_subscriptions[ws] = entity_id
         elif t == "unsubscribe_detail":
             self._detail_subscriptions.pop(ws, None)
         elif t == "sync_entities":

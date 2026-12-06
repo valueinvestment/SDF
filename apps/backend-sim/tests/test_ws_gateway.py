@@ -123,6 +123,31 @@ async def test_broadcast_refuses_nan():
 
 
 @pytest.mark.asyncio
+async def test_valid_subscribe_detail_is_recorded():
+    gw = WebSocketGateway()
+    ws = FakeWs()
+    await gw.handle_client_message(ws, json.dumps({"type": "subscribe_detail", "payload": {"entityId": "M1"}}))
+    assert gw._detail_subscriptions[ws] == "M1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("msg", [
+    {"type": "subscribe_detail"},                               # missing payload
+    {"type": "subscribe_detail", "payload": None},               # null payload
+    {"type": "subscribe_detail", "payload": "M1"},               # non-dict payload
+    {"type": "subscribe_detail", "payload": {}},                 # missing entityId
+    {"type": "subscribe_detail", "payload": {"entityId": 7}},    # non-str entityId
+    {"type": "subscribe_detail", "payload": {"entityId": None}}, # null entityId
+])
+async def test_malformed_subscribe_detail_is_ignored(msg):
+    gw = WebSocketGateway()
+    ws = FakeWs()
+    gw._clients.add(ws)
+    await gw.handle_client_message(ws, json.dumps(msg))
+    assert ws not in gw._detail_subscriptions
+
+
+@pytest.mark.asyncio
 async def test_broadcast_detail_refuses_nan():
     gw = WebSocketGateway()
     ws = FakeWs()
