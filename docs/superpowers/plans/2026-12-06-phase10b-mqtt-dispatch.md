@@ -37,7 +37,7 @@
 - Modify: `apps/backend-sim/simulator/devices.py`
 - Test: `apps/backend-sim/tests/test_devices.py` (append)
 
-- [ ] **Step 1: Write the failing tests** (append to `tests/test_devices.py`)
+- [x] **Step 1: Write the failing tests** (append to `tests/test_devices.py`)
 
 ```python
 from simulator.devices import ARRIVED_HOLD_SEC, ROBOT_SPEED
@@ -111,12 +111,12 @@ def test_duplicate_mission_is_ignored_and_new_mission_replaces():
     assert accepted.missionId == "m-2" and route.targetEntityId == "M2"
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_devices.py -v`
 Expected: new tests FAIL (`ImportError: cannot import name 'ARRIVED_HOLD_SEC'`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `simulator/devices.py`:
 - Change the codec import to:
@@ -228,12 +228,12 @@ ARRIVED_HOLD_SEC = 10.0  # robot waits at the machine before resuming patrol
 ```
 (While patrolling, `status` stays `"idle"`, as in 10a.)
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_devices.py -v`
 Expected: all PASS (10a tests included).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/simulator/devices.py apps/backend-sim/tests/test_devices.py
@@ -248,7 +248,7 @@ git commit -m "feat(simulator): add robot mission state machine (accept, drive, 
 - Modify: `apps/backend-sim/simulator/fleet.py`
 - Test: `apps/backend-sim/tests/test_fleet.py` (append)
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 from telemetry.codec import DispatchCmd
@@ -275,12 +275,12 @@ def test_dispatch_rejects_unknown_robot_or_machine():
     assert f.dispatch("R404", good, now=0.0) is False
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_fleet.py -v`
 Expected: FAIL — `AttributeError: 'Fleet' object has no attribute 'dispatch'`.
 
-- [ ] **Step 3: Implement** (append to `Fleet`; add `DispatchCmd` to the codec import)
+- [x] **Step 3: Implement** (append to `Fleet`; add `DispatchCmd` to the codec import)
 
 ```python
     def dispatch(self, robot_id: str, cmd: DispatchCmd, now: float) -> bool:
@@ -293,11 +293,11 @@ Expected: FAIL — `AttributeError: 'Fleet' object has no attribute 'dispatch'`.
         return True
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_fleet.py -v` → PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/simulator/fleet.py apps/backend-sim/tests/test_fleet.py
@@ -312,7 +312,7 @@ git commit -m "feat(simulator): add Fleet.dispatch with target machine resolutio
 - Modify: `apps/backend-sim/telemetry/transport.py`, `apps/backend-sim/telemetry/mqtt_transport.py`
 - Test: `tests/test_loopback_transport.py`, `tests/test_mqtt_transport.py` (append)
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/test_loopback_transport.py`:
 
@@ -358,12 +358,12 @@ async def test_send_dispatch_publishes_qos1_not_retained():
     await t.stop()
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_loopback_transport.py tests/test_mqtt_transport.py -v`
 Expected: new tests FAIL (`no attribute 'send_dispatch'`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `telemetry/transport.py`:
 - Import `DispatchCmd` from `telemetry.codec`.
@@ -396,11 +396,11 @@ Expected: new tests FAIL (`no attribute 'send_dispatch'`).
         return True
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_loopback_transport.py tests/test_mqtt_transport.py -v` → PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/telemetry/transport.py apps/backend-sim/telemetry/mqtt_transport.py apps/backend-sim/tests/test_loopback_transport.py apps/backend-sim/tests/test_mqtt_transport.py
@@ -415,7 +415,7 @@ git commit -m "feat(telemetry): add send_dispatch to loopback and MQTT transport
 - Modify: `apps/backend-sim/simulator/mqtt_runner.py`
 - Test: `apps/backend-sim/tests/test_mqtt_runner.py`
 
-- [ ] **Step 1: Update the test fake and add tests**
+- [x] **Step 1: Update the test fake and add tests**
 
 In `tests/test_mqtt_runner.py`:
 - Change `FakeLink.__init__` to accept and store `on_command`:
@@ -467,12 +467,12 @@ async def test_command_dispatches_the_robot_and_bad_payloads_are_ignored():
     assert [e.type for e in events][-2:] == ["mission_accepted", "route_changed"]
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_mqtt_runner.py -v`
 Expected: FAIL (factory called with 3 args / no `on_command`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `simulator/mqtt_runner.py`:
 - Import `DispatchCmd` from `telemetry.codec`.
@@ -523,11 +523,11 @@ LinkFactory = Callable[
                           on_command=on_command, host=host, port=port, keepalive=keepalive)
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_mqtt_runner.py -v && .venv/Scripts/python.exe -m pytest -q` → all PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/simulator/mqtt_runner.py apps/backend-sim/tests/test_mqtt_runner.py
@@ -542,7 +542,7 @@ git commit -m "feat(simulator): robot links subscribe to their cmd topic and acc
 - Modify: `apps/backend-sim/agents/agent_b.py`, `apps/backend-sim/agents/orchestrator.py`, `apps/backend-sim/main.py`
 - Test: `tests/test_agents.py`, `tests/test_agent_b_prompt.py`, `tests/test_orchestrator.py`
 
-- [ ] **Step 1: Write/adjust the failing tests**
+- [x] **Step 1: Write/adjust the failing tests**
 
 In `tests/test_agents.py`, replace `test_parse_agent_b_fallback` with:
 
@@ -667,12 +667,12 @@ async def test_no_online_robot_stops_before_dispatch(monkeypatch):
     assert not any(m["type"] == "robot_dispatch" for m in gw.sent)
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_agents.py tests/test_agent_b_prompt.py tests/test_orchestrator.py -v`
 Expected: new tests FAIL.
 
-- [ ] **Step 3: Implement agent B**
+- [x] **Step 3: Implement agent B**
 
 In `agents/agent_b.py`:
 - Add `import math`.
@@ -756,7 +756,7 @@ Return ONLY valid JSON:
 ```
 (Keep `model=` and the prompt text exactly as they were in the file before this task if they differ from the above — only the robot selection logic changes. Check with `git diff` before committing.)
 
-- [ ] **Step 4: Implement the orchestrator change**
+- [x] **Step 4: Implement the orchestrator change**
 
 In `agents/orchestrator.py`:
 - Add imports: `import uuid` and `from telemetry.codec import DispatchCmd`.
@@ -797,11 +797,11 @@ In `main.py` change the orchestrator construction to:
 orchestrator = AgentOrchestrator(bus, gateway, latest_snapshot, detail_sim, transport)
 ```
 
-- [ ] **Step 5: Run to verify they pass**
+- [x] **Step 5: Run to verify they pass**
 
 Run: `.venv/Scripts/python.exe -m pytest -q` → all PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add apps/backend-sim/agents apps/backend-sim/main.py apps/backend-sim/tests/test_agents.py apps/backend-sim/tests/test_agent_b_prompt.py apps/backend-sim/tests/test_orchestrator.py
