@@ -76,3 +76,11 @@ async def test_no_online_robot_returns_empty_plan_without_calling_llm():
     plan = await run_agent_b("M1", (0.0, 0.0), report(), {"R1": {"x": 0, "y": 0, "status": "offline"}}, client)
     assert plan.robotId == "" and plan.fallback is True
     assert client.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_llm_null_path_falls_back_to_nearest_robot_with_straight_route():
+    client = FixedClient('{"robotId":"R2","path":null,"eta_seconds":1}')
+    robots = {"R2": {"x": 5, "y": 5, "status": "idle"}, "R3": {"x": 1, "y": 1, "status": "idle"}}
+    plan = await run_agent_b("M1", (0.0, 0.0), report(), robots, client)
+    assert (plan.robotId, plan.path, plan.fallback) == ("R3", [], True)

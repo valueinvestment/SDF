@@ -15,20 +15,47 @@ class DispatchPlan:
     reasoning: str = ""
     fallback: bool = False
 
-def parse_agent_b_response(text: str, fallback_robot_id: str = "") -> DispatchPlan:
+def _finite_number(v) -> bool:
+    # bool is an int subclass; json "true" is never a coordinate
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _valid_path(path) -> list[list[float]] | None:
+    """The LLM's path as [[x, y], ...] floats, or None if any point is not two finite numbers."""
+    if not isinstance(path, list):
+        return None
+    points = []
+    for point in path:
+        if not (isinstance(point, list) and len(point) == 2 and all(_finite_number(v) for v in point)):
+            return None
+        points.append([float(point[0]), float(point[1])])
+    return points
+
+
+def parse_agent_b_response(text: str, fallback_robot_id: str = "", default_eta: float = 10.0) -> DispatchPlan:
+    """Malformed JSON, a non-string robotId or an invalid path -> fallback plan (nearest robot,
+    empty path = straight drive). An invalid eta_seconds alone just gets `default_eta`."""
+    fallback = DispatchPlan(robotId=fallback_robot_id, path=[], eta_seconds=default_eta, fallback=True)
     match = re.search(r'\{.*\}', text, re.DOTALL)
     if not match:
-        return DispatchPlan(robotId=fallback_robot_id, path=[], eta_seconds=10.0, fallback=True)
+        return fallback
     try:
         data = json.loads(match.group())
-        return DispatchPlan(
-            robotId=data["robotId"],
-            path=data.get("path", []),
-            eta_seconds=float(data.get("eta_seconds", 10.0)),
-            reasoning=data.get("reasoning", ""),
-        )
-    except Exception:
-        return DispatchPlan(robotId=fallback_robot_id, path=[], eta_seconds=10.0, fallback=True)
+    except json.JSONDecodeError:
+        return fallback
+    if not isinstance(data, dict) or not isinstance(data.get("robotId"), str):
+        return fallback
+    path = _valid_path(data.get("path", []))
+    if path is None:
+        return fallback
+    eta = data.get("eta_seconds")
+    reasoning = data.get("reasoning", "")
+    return DispatchPlan(
+        robotId=data["robotId"],
+        path=path,
+        eta_seconds=float(eta) if _finite_number(eta) and eta >= 0 else default_eta,
+        reasoning=reasoning if isinstance(reasoning, str) else "",
+    )
 
 
 def nearest_available_robot(machine_pos: tuple[float, float], robot_states: dict) -> str | None:

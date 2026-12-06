@@ -66,3 +66,36 @@ def test_parse_agent_c_fallback():
     result = parse_agent_c_response("I cannot determine")
     assert result["recommendation"] == "scheduled_maintenance"
     assert result["fallback"] is True
+
+
+@pytest.mark.parametrize("path_json", [
+    "null", '"5,5"', '[["a", "b"]]', "[[1, 2, 3]]", "[[1]]", "[[NaN, 1]]", "[[1, Infinity]]",
+    "[[true, 1]]", "[5, 5]", '{"x": 1}',
+])
+def test_parse_agent_b_invalid_path_falls_back_with_empty_path(path_json):
+    raw = '{"robotId": "R2", "path": ' + path_json + ', "eta_seconds": 4.2}'
+    result = parse_agent_b_response(raw, fallback_robot_id="R3")
+    assert (result.robotId, result.path, result.fallback) == ("R3", [], True)
+
+
+def test_parse_agent_b_missing_or_empty_path_is_valid():
+    assert parse_agent_b_response('{"robotId": "R2", "eta_seconds": 1}').path == []
+    result = parse_agent_b_response('{"robotId": "R2", "path": [], "eta_seconds": 1}')
+    assert result.path == [] and result.fallback is False
+
+
+def test_parse_agent_b_points_are_floats():
+    result = parse_agent_b_response('{"robotId": "R2", "path": [[1, 2.5]], "eta_seconds": 1}')
+    assert result.path == [[1.0, 2.5]]
+
+
+@pytest.mark.parametrize("eta_json", ["null", '"soon"', "NaN", "-3", "Infinity"])
+def test_parse_agent_b_invalid_eta_uses_given_default(eta_json):
+    raw = '{"robotId": "R2", "path": [[1, 1]], "eta_seconds": ' + eta_json + '}'
+    result = parse_agent_b_response(raw, default_eta=7.5)
+    assert result.eta_seconds == 7.5 and result.fallback is False
+
+
+def test_parse_agent_b_non_string_robot_id_falls_back():
+    result = parse_agent_b_response('{"robotId": ["R2"], "path": []}', fallback_robot_id="R3")
+    assert (result.robotId, result.fallback) == ("R3", True)

@@ -78,3 +78,15 @@ def test_snapshot_accepts_offline_robot_and_src_ts():
 
 def test_snapshot_src_ts_defaults_to_empty():
     assert SensorSnapshot(ts=1, machines={}, robots={}).srcTs == {}
+
+
+@pytest.mark.parametrize("path", [[[1.0]], [[1.0, 2.0, 3.0]], [[float("nan"), 1.0]], [[1.0, float("inf")]]])
+def test_dispatch_cmd_rejects_points_that_are_not_two_finite_numbers(path):
+    with pytest.raises(ValueError):
+        DispatchCmd(missionId="m-1", targetMachineId="M1", path=path, issuedAt=0)
+
+
+def test_dispatch_cmd_decode_rejects_three_number_points():
+    raw = b'{"type":"dispatch","missionId":"m-1","targetMachineId":"M1","path":[[1,2,3]],"issuedAt":0}'
+    with pytest.raises(ValueError):
+        decode(DispatchCmd, raw)

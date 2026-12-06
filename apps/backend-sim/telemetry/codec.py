@@ -1,7 +1,7 @@
 """Wire payloads for the device topics (spec section 5). LoopbackTransport passes these same
 models in-process, so both transports feed DeviceStateStore identical types."""
 from typing import Annotated, Literal, Union
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter
 
 DeviceKind = Literal["machine", "robot"]
 
@@ -55,11 +55,14 @@ DeviceEvent = Annotated[Union[RouteChanged, MissionAccepted, Arrived], Field(dis
 _EVENT_ADAPTER: TypeAdapter = TypeAdapter(DeviceEvent)
 
 
+Point2D = Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]
+
+
 class DispatchCmd(BaseModel):
     type: Literal["dispatch"] = "dispatch"
     missionId: str
     targetMachineId: str
-    path: list[list[float]]
+    path: list[Point2D]  # exactly [x, y] per point: devices reject anything else at decode
     issuedAt: int
 
 
