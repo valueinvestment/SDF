@@ -1,0 +1,45 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: sdf-mosquitto
+    ports:
+      - "127.0.0.1:1883:1883"   # host access for measurement scripts only
+    volumes:
+      - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-t", "$$SYS/broker/version", "-C", "1", "-W", "3"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./apps/backend-sim
+    image: sdf-backend:local
+    container_name: sdf-api
+    env_file:
+      - path: ./apps/backend-sim/.env
+        required: false
+    environment:
+      TELEMETRY_TRANSPORT: mqtt
+      MQTT_HOST: mosquitto
+      SDF_SITE: local
+    ports:
+      - "8000:8000"
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+
+  simulator:
+    image: sdf-backend:local
+    container_name: sdf-simulator
+    command: ["python", "-m", "simulator.mqtt_runner"]
+    environment:
+      MQTT_HOST: mosquitto
+      SDF_SITE: local
+      SIM_CHAOS_ENABLED: "1"
+      SDF_DEVICE_KEEPALIVE: ${SDF_DEVICE_KEEPALIVE:-5}
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      api:
+        condition: service_started
