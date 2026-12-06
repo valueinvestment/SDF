@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from anthropic import AsyncAnthropic
 from agents.agent_a import AnomalyReport
-from simulator.devices import ROBOT_SPEED
+from simulator.devices import ROBOT_SPEED, dispatch_route, route_length
 
 @dataclass
 class DispatchPlan:
@@ -58,16 +58,27 @@ def parse_agent_b_response(text: str, fallback_robot_id: str = "", default_eta: 
     )
 
 
+def available_robots(robot_states: dict) -> tuple[list[str], bool]:
+    """Robots Agent B may dispatch, and whether they are idle ones. Idle robots first; with
+    none idle, robots holding at a machine ("arrived"). Never a robot that is moving or
+    dispatched (that would silently replace its mission), never an offline one."""
+    idle = [rid for rid, s in robot_states.items() if s.get("status") == "idle"]
+    if idle:
+        return idle, True
+    return [rid for rid, s in robot_states.items() if s.get("status") == "arrived"], False
+
+
 def nearest_available_robot(machine_pos: tuple[float, float], robot_states: dict) -> str | None:
-    """Idle robots first, then any other online robot; nearest wins. Offline robots never."""
-    online = [(rid, s) for rid, s in robot_states.items() if s.get("status") != "offline"]
-    if not online:
+    candidates, _ = available_robots(robot_states)
+    if not candidates:
         return None
     mx, my = machine_pos
-    return min(
-        online,
-        key=lambda item: (item[1].get("status") != "idle", math.hypot(item[1]["x"] - mx, item[1]["y"] - my)),
-    )[0]
+    return min(candidates, key=lambda rid: math.hypot(robot_states[rid]["x"] - mx, robot_states[rid]["y"] - my))
+
+
+def route_eta(robot_xy: tuple[float, float], path: list[list[float]], machine_pos: tuple[float, float]) -> float:
+    """Seconds for the route the device will actually drive (same rules as RobotDevice.dispatch)."""
+    return round(route_length(robot_xy, dispatch_route(path, robot_xy, machine_pos)) / ROBOT_SPEED, 1)
 
 
 async def run_agent_b(
@@ -77,32 +88,34 @@ async def run_agent_b(
     robot_states: dict,
     client: AsyncAnthropic,
 ) -> DispatchPlan:
+    candidate_list, idle = available_robots(robot_states)
     fallback_id = nearest_available_robot(machine_pos, robot_states)
     if fallback_id is None:
-        return DispatchPlan(robotId="", path=[], eta_seconds=0.0, reasoning="no online robot", fallback=True)
-    idle_robots = [
-        {"id": rid, "x": robot_states[rid]["x"], "y": robot_states[rid]["y"]}
-        for rid in robot_states
-        if robot_states[rid].get("status") == "idle"
-    ] or [{"id": fallback_id, "x": robot_states[fallback_id]["x"], "y": robot_states[fallback_id]["y"]}]
-    candidate_ids = {r["id"] for r in idle_robots}
-    fallback_eta = math.hypot(robot_states[fallback_id]["x"] - machine_pos[0],
-                              robot_states[fallback_id]["y"] - machine_pos[1]) / ROBOT_SPEED
+        return DispatchPlan(robotId="", path=[], eta_seconds=0.0, reasoning="no available robot", fallback=True)
+    candidates = [{"id": rid, "x": robot_states[rid]["x"], "y": robot_states[rid]["y"]} for rid in candidate_list]
+    candidate_ids = set(candidate_list)
+
+    def xy(robot_id: str) -> tuple[float, float]:
+        return (float(robot_states[robot_id]["x"]), float(robot_states[robot_id]["y"]))
+
+    fallback_eta = route_eta(xy(fallback_id), [], machine_pos)
 
     def fallback() -> DispatchPlan:
         # Empty path: the robot drives straight to the machine (RobotDevice.dispatch).
-        return DispatchPlan(robotId=fallback_id, path=[], eta_seconds=round(fallback_eta, 1), fallback=True)
+        return DispatchPlan(robotId=fallback_id, path=[], eta_seconds=fallback_eta, fallback=True)
 
+    label = "Available idle robots" if idle else "Available robots"
+    pick = "Select the nearest idle robot" if idle else "Select the nearest robot"
     prompt = f"""You are a factory floor robot dispatch system.
 
 Factory grid: 20x20 units.
 Faulted machine: {machine_id} at position {machine_pos}.
 Anomaly: {report.classification} (severity: {report.severity})
 
-Available idle robots:
-{json.dumps(idle_robots, separators=(",", ":"))}
+{label}:
+{json.dumps(candidates, separators=(",", ":"))}
 
-Select the nearest idle robot and compute a direct waypoint path (3-5 waypoints) to the machine.
+{pick} and compute a direct waypoint path (3-5 waypoints) to the machine.
 Return ONLY valid JSON:
 {{"robotId": "<id>", "path": [[x,y],...], "eta_seconds": <float>, "reasoning": "<brief>"}}"""
 
@@ -116,9 +129,11 @@ Return ONLY valid JSON:
             )
             raw = response.content[0].text
             print(f"[Agent B] RESPONSE\n{raw}\n")
-            plan = parse_agent_b_response(raw, fallback_id)
+            plan = parse_agent_b_response(raw, fallback_id, default_eta=fallback_eta)
     except Exception:
         return fallback()
     if plan.fallback or plan.robotId not in candidate_ids:
         return fallback()   # unparseable, hallucinated, or not an available robot
+    # The device drives robot -> path -> machine at ROBOT_SPEED; report that, not the LLM's guess.
+    plan.eta_seconds = route_eta(xy(plan.robotId), plan.path, machine_pos)
     return plan

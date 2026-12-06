@@ -38,12 +38,20 @@ def test_nearest_available_robot_prefers_idle_then_distance_and_skips_offline():
     robots = {
         "R1": {"x": 0, "y": 0, "status": "offline"},
         "R2": {"x": 9, "y": 9, "status": "idle"},
-        "R3": {"x": 1, "y": 1, "status": "moving"},
+        "R3": {"x": 1, "y": 1, "status": "arrived"},
     }
     assert nearest_available_robot((0.0, 0.0), robots) == "R2"
     robots["R2"]["status"] = "offline"
     assert nearest_available_robot((0.0, 0.0), robots) == "R3"
     robots["R3"]["status"] = "offline"
+    assert nearest_available_robot((0.0, 0.0), robots) is None
+
+
+@pytest.mark.parametrize("busy", ["moving", "dispatched"])
+def test_nearest_available_robot_never_steals_a_robot_on_a_mission(busy):
+    robots = {"R1": {"x": 0, "y": 0, "status": busy}, "R2": {"x": 9, "y": 9, "status": "arrived"}}
+    assert nearest_available_robot((0.0, 0.0), robots) == "R2"
+    robots["R2"]["status"] = busy
     assert nearest_available_robot((0.0, 0.0), robots) is None
 
 from agents.agent_c import parse_agent_c_response
