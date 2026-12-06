@@ -36,3 +36,43 @@ async def test_prompt_uses_given_machine_position_and_skips_offline_robots():
     prompt = client.prompts[0]
     assert "M42 at position (8.0, 9.0)" in prompt
     assert '"R1"' not in prompt and '"R2"' in prompt
+
+
+class FixedClient(FakeClient):
+    def __init__(self, text):
+        super().__init__()
+        outer = self
+
+        class Messages:
+            async def create(self, **kwargs):
+                outer.prompts.append(kwargs["messages"][0]["content"])
+
+                class R:
+                    content = [type("C", (), {"text": text})()]
+                return R()
+
+        self.messages = Messages()
+
+
+@pytest.mark.asyncio
+async def test_llm_choosing_an_offline_robot_falls_back_to_nearest_online():
+    client = FixedClient('{"robotId":"R1","path":[[0,0]],"eta_seconds":1}')
+    robots = {"R1": {"x": 0, "y": 0, "status": "offline"}, "R2": {"x": 2, "y": 2, "status": "idle"}}
+    plan = await run_agent_b("M1", (0.0, 0.0), report(), robots, client)
+    assert plan.robotId == "R2" and plan.fallback is True
+
+
+@pytest.mark.asyncio
+async def test_llm_choosing_an_unknown_robot_falls_back_to_nearest_online():
+    client = FixedClient('{"robotId":"R9","path":[[0,0]],"eta_seconds":1}')
+    robots = {"R2": {"x": 5, "y": 5, "status": "idle"}, "R3": {"x": 1, "y": 1, "status": "idle"}}
+    plan = await run_agent_b("M1", (0.0, 0.0), report(), robots, client)
+    assert plan.robotId == "R3" and plan.fallback is True
+
+
+@pytest.mark.asyncio
+async def test_no_online_robot_returns_empty_plan_without_calling_llm():
+    client = FakeClient()
+    plan = await run_agent_b("M1", (0.0, 0.0), report(), {"R1": {"x": 0, "y": 0, "status": "offline"}}, client)
+    assert plan.robotId == "" and plan.fallback is True
+    assert client.prompts == []

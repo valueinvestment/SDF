@@ -1,9 +1,11 @@
 import asyncio
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from anthropic import AsyncAnthropic
 from agents.agent_a import AnomalyReport
+from simulator.devices import ROBOT_SPEED
 
 @dataclass
 class DispatchPlan:
@@ -13,10 +15,10 @@ class DispatchPlan:
     reasoning: str = ""
     fallback: bool = False
 
-def parse_agent_b_response(text: str) -> DispatchPlan:
+def parse_agent_b_response(text: str, fallback_robot_id: str = "") -> DispatchPlan:
     match = re.search(r'\{.*\}', text, re.DOTALL)
     if not match:
-        return DispatchPlan(robotId="R1", path=[], eta_seconds=10.0, fallback=True)
+        return DispatchPlan(robotId=fallback_robot_id, path=[], eta_seconds=10.0, fallback=True)
     try:
         data = json.loads(match.group())
         return DispatchPlan(
@@ -26,7 +28,20 @@ def parse_agent_b_response(text: str) -> DispatchPlan:
             reasoning=data.get("reasoning", ""),
         )
     except Exception:
-        return DispatchPlan(robotId="R1", path=[], eta_seconds=10.0, fallback=True)
+        return DispatchPlan(robotId=fallback_robot_id, path=[], eta_seconds=10.0, fallback=True)
+
+
+def nearest_available_robot(machine_pos: tuple[float, float], robot_states: dict) -> str | None:
+    """Idle robots first, then any other online robot; nearest wins. Offline robots never."""
+    online = [(rid, s) for rid, s in robot_states.items() if s.get("status") != "offline"]
+    if not online:
+        return None
+    mx, my = machine_pos
+    return min(
+        online,
+        key=lambda item: (item[1].get("status") != "idle", math.hypot(item[1]["x"] - mx, item[1]["y"] - my)),
+    )[0]
+
 
 async def run_agent_b(
     machine_id: str,
@@ -35,11 +50,21 @@ async def run_agent_b(
     robot_states: dict,
     client: AsyncAnthropic,
 ) -> DispatchPlan:
+    fallback_id = nearest_available_robot(machine_pos, robot_states)
+    if fallback_id is None:
+        return DispatchPlan(robotId="", path=[], eta_seconds=0.0, reasoning="no online robot", fallback=True)
     idle_robots = [
         {"id": rid, "x": robot_states[rid]["x"], "y": robot_states[rid]["y"]}
         for rid in robot_states
         if robot_states[rid].get("status") == "idle"
-    ] or [{"id": "R1", "x": 10, "y": 10}]
+    ] or [{"id": fallback_id, "x": robot_states[fallback_id]["x"], "y": robot_states[fallback_id]["y"]}]
+    candidate_ids = {r["id"] for r in idle_robots}
+    fallback_eta = math.hypot(robot_states[fallback_id]["x"] - machine_pos[0],
+                              robot_states[fallback_id]["y"] - machine_pos[1]) / ROBOT_SPEED
+
+    def fallback() -> DispatchPlan:
+        # Empty path: the robot drives straight to the machine (RobotDevice.dispatch).
+        return DispatchPlan(robotId=fallback_id, path=[], eta_seconds=round(fallback_eta, 1), fallback=True)
 
     prompt = f"""You are a factory floor robot dispatch system.
 
@@ -64,6 +89,9 @@ Return ONLY valid JSON:
             )
             raw = response.content[0].text
             print(f"[Agent B] RESPONSE\n{raw}\n")
-            return parse_agent_b_response(raw)
+            plan = parse_agent_b_response(raw, fallback_id)
     except Exception:
-        return DispatchPlan(robotId="R1", path=[], eta_seconds=10.0, fallback=True)
+        return fallback()
+    if plan.fallback or plan.robotId not in candidate_ids:
+        return fallback()   # unparseable, hallucinated, or not an available robot
+    return plan

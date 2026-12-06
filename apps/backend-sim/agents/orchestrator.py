@@ -1,17 +1,22 @@
 import asyncio
 import time
 import os
+import uuid
 from anthropic import AsyncAnthropic
 from gateway.event_bus import EventBus
 from gateway.ws_gateway import WebSocketGateway
+from telemetry.codec import DispatchCmd
 from telemetry.snapshot import LatestSnapshot
+from telemetry.transport import Transport
 from agents.agent_a import run_agent_a
 from agents.agent_b import run_agent_b
 from agents.agent_c import run_agent_c
 
 class AgentOrchestrator:
-    def __init__(self, bus: EventBus, gateway: WebSocketGateway, latest: LatestSnapshot, detail_sim=None):
+    def __init__(self, bus: EventBus, gateway: WebSocketGateway, latest: LatestSnapshot, detail_sim=None,
+                 transport: Transport | None = None):
         self._bus = bus
+        self._transport = transport
         self._gateway = gateway
         self._latest = latest
         self._detail_sim = detail_sim
@@ -96,6 +101,9 @@ class AgentOrchestrator:
         robot_states = {rid: {"x": r.x, "y": r.y, "status": r.status}
                         for rid, r in robot_snapshot.robots.items()}
         dispatch = await run_agent_b(machine_id, machine_pos, report, robot_states, self._client)
+        if not dispatch.robotId:
+            await self._emit("B", "error", "No online robot available")
+            return
         await self._emit("B", "complete" if not dispatch.fallback else "error",
                          f"Dispatching {dispatch.robotId} → {machine_id} (ETA {dispatch.eta_seconds:.0f}s)")
 
@@ -108,6 +116,15 @@ class AgentOrchestrator:
                 "estimatedArrival": dispatch.eta_seconds,
             }
         })
+        if self._transport is not None:
+            cmd = DispatchCmd(
+                missionId=f"m-{uuid.uuid4().hex[:8]}",
+                targetMachineId=machine_id,
+                path=dispatch.path,
+                issuedAt=int(time.time() * 1000),
+            )
+            if not await self._transport.send_dispatch(dispatch.robotId, cmd):
+                await self._emit("B", "error", f"Dispatch to {dispatch.robotId} not delivered")
 
         await self._emit("C", "running")
         rice = await run_agent_c(machine_id, report, dispatch, self._client)

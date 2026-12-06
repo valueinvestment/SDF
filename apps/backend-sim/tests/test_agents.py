@@ -25,10 +25,26 @@ def test_parse_agent_b_valid():
     assert result.robotId == "R2"
     assert len(result.path) == 3
 
-def test_parse_agent_b_fallback():
-    result = parse_agent_b_response("cannot determine")
-    assert result.robotId == "R1"
+def test_parse_agent_b_fallback_uses_given_robot():
+    result = parse_agent_b_response("cannot determine", fallback_robot_id="R2")
+    assert result.robotId == "R2"
     assert result.fallback is True
+
+
+from agents.agent_b import nearest_available_robot
+
+
+def test_nearest_available_robot_prefers_idle_then_distance_and_skips_offline():
+    robots = {
+        "R1": {"x": 0, "y": 0, "status": "offline"},
+        "R2": {"x": 9, "y": 9, "status": "idle"},
+        "R3": {"x": 1, "y": 1, "status": "moving"},
+    }
+    assert nearest_available_robot((0.0, 0.0), robots) == "R2"
+    robots["R2"]["status"] = "offline"
+    assert nearest_available_robot((0.0, 0.0), robots) == "R3"
+    robots["R3"]["status"] = "offline"
+    assert nearest_available_robot((0.0, 0.0), robots) is None
 
 from agents.agent_c import parse_agent_c_response
 

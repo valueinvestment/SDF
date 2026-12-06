@@ -92,3 +92,63 @@ async def test_agent_b_sees_robots_from_snapshot_taken_after_agent_a(monkeypatch
     monkeypatch.setattr(orch_mod, "run_agent_c", fake_c)
     await AgentOrchestrator(EventBus(), FakeGateway({"M1": (3.0, 4.0)}), latest)._run_chain("M1")
     assert list(seen["robots"]) == ["R3"]
+
+
+class FakeTransport:
+    def __init__(self, ok=True):
+        self.sent = []
+        self._ok = ok
+
+    async def send_dispatch(self, robot_id, cmd):
+        self.sent.append((robot_id, cmd))
+        return self._ok
+
+
+def patch_agents(monkeypatch, robot_id="R2"):
+    async def fake_a(machine_id, history, client):
+        return AnomalyReport(severity="high", classification="x", affected_components=[], confidence=0.9)
+
+    async def fake_b(machine_id, machine_pos, report, robot_states, client):
+        return DispatchPlan(robotId=robot_id, path=[[2, 2]], eta_seconds=1.0, fallback=not robot_id)
+
+    async def fake_c(machine_id, report, dispatch, client):
+        return {"recommendation": "immediate_repair", "rationale": "", "fallback": False}
+
+    monkeypatch.setattr(orch_mod, "run_agent_a", fake_a)
+    monkeypatch.setattr(orch_mod, "run_agent_b", fake_b)
+    monkeypatch.setattr(orch_mod, "run_agent_c", fake_c)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_command_is_sent_to_the_chosen_robot(monkeypatch):
+    patch_agents(monkeypatch)
+    latest = LatestSnapshot()
+    latest.set(snapshot())
+    transport = FakeTransport()
+    await AgentOrchestrator(EventBus(), FakeGateway({"M1": (3.0, 4.0)}), latest, transport=transport)._run_chain("M1")
+    (robot_id, cmd), = transport.sent
+    assert robot_id == "R2" and cmd.targetMachineId == "M1" and cmd.path == [[2.0, 2.0]]
+    assert cmd.missionId.startswith("m-")
+
+
+@pytest.mark.asyncio
+async def test_undelivered_dispatch_is_reported(monkeypatch):
+    patch_agents(monkeypatch)
+    latest = LatestSnapshot()
+    latest.set(snapshot())
+    gw = FakeGateway({"M1": (3.0, 4.0)})
+    await AgentOrchestrator(EventBus(), gw, latest, transport=FakeTransport(ok=False))._run_chain("M1")
+    assert any(m["type"] == "agent_event" and m["payload"]["agentId"] == "B"
+               and m["payload"]["status"] == "error" for m in gw.sent)
+
+
+@pytest.mark.asyncio
+async def test_no_online_robot_stops_before_dispatch(monkeypatch):
+    patch_agents(monkeypatch, robot_id="")
+    latest = LatestSnapshot()
+    latest.set(snapshot())
+    gw = FakeGateway({"M1": (3.0, 4.0)})
+    transport = FakeTransport()
+    await AgentOrchestrator(EventBus(), gw, latest, transport=transport)._run_chain("M1")
+    assert transport.sent == []
+    assert not any(m["type"] == "robot_dispatch" for m in gw.sent)

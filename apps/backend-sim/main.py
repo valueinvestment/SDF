@@ -33,7 +33,7 @@ transport = build_transport(os.environ, store)
 detail_sim = DetailSimulator(seed=42)
 latest_snapshot = LatestSnapshot()
 gateway = WebSocketGateway(transport=transport, detail_sim=detail_sim)
-orchestrator = AgentOrchestrator(bus, gateway, latest_snapshot, detail_sim)
+orchestrator = AgentOrchestrator(bus, gateway, latest_snapshot, detail_sim, transport)
 
 collector_registry = CollectorRegistry()
 pipeline_registry = PipelineRegistry()
