@@ -154,3 +154,58 @@ def test_duplicate_mission_is_ignored_and_new_mission_replaces():
     r.dispatch(cmd("m-2", path=[[0.0, 4.0]], target="M2"), target_xy=(0.0, 4.0), now=1.0)
     accepted, route = r.drain_events()
     assert accepted.missionId == "m-2" and route.targetEntityId == "M2"
+
+
+def test_path_not_ending_at_machine_gets_the_machine_appended():
+    r = fresh_robot()
+    r.dispatch(cmd(path=[[1.0, 0.0]]), target_xy=(1.0, 2.0), now=0.0)
+    _, route = r.drain_events()
+    assert route.waypoints == [[1.0, 0.0], [1.0, 2.0]]
+    assert route.eta == pytest.approx(3.0 / ROBOT_SPEED)
+
+
+def test_path_already_ending_at_machine_is_kept_as_is():
+    r = fresh_robot()
+    r.dispatch(cmd(path=[[1.0, 0.0], [1.0, 2.0 + 1e-9]]), target_xy=(1.0, 2.0), now=0.0)
+    _, route = r.drain_events()
+    assert route.waypoints == [[1.0, 0.0], [1.0, 2.0 + 1e-9]]
+
+
+def test_robot_with_partial_llm_path_ends_at_the_machine():
+    r = fresh_robot()
+    r.dispatch(cmd(path=[[1.0, 0.0]]), target_xy=(1.0, 1.0), now=0.0)
+    for i in range(1, 6):
+        t = r.tick(now=float(i), dt=1.0)
+    assert (t.status, t.x, t.y) == ("arrived", 1.0, 1.0)
+
+
+def test_finished_mission_redelivered_after_patrol_is_ignored():
+    r = fresh_robot()
+    r.dispatch(cmd("m-1"), target_xy=(2.0, 0.0), now=0.0)
+    for i in range(0, 6):
+        r.tick(now=float(i), dt=1.0)
+    r.tick(now=100.0, dt=1.0)                    # hold over -> back on patrol
+    assert r.status == "idle"
+    r.drain_events()
+    r.dispatch(cmd("m-1"), target_xy=(2.0, 0.0), now=101.0)
+    assert r.drain_events() == [] and r.status == "idle"
+
+
+def test_older_mission_cannot_replace_a_newer_one():
+    r = fresh_robot()
+    r.dispatch(cmd("m-a"), target_xy=(2.0, 0.0), now=0.0)
+    r.dispatch(cmd("m-b", target="M2"), target_xy=(2.0, 0.0), now=0.1)
+    r.drain_events()
+    r.dispatch(cmd("m-a"), target_xy=(2.0, 0.0), now=0.2)   # late redelivery of A
+    assert r.drain_events() == []
+    assert r.route_event(now=0.3).targetEntityId == "M2"
+
+
+def test_mission_memory_is_bounded():
+    r = fresh_robot()
+    for i in range(40):
+        r.dispatch(cmd(f"m-{i}"), target_xy=(2.0, 0.0), now=float(i))
+    r.drain_events()
+    r.dispatch(cmd("m-0"), target_xy=(2.0, 0.0), now=50.0)   # evicted -> accepted again
+    accepted, _ = r.drain_events()
+    assert accepted.missionId == "m-0"

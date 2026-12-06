@@ -2,11 +2,14 @@
 `dt` = seconds since the previous tick) so behaviour is deterministic under test."""
 import math
 import random
+from collections import deque
 
 from telemetry.codec import Arrived, DispatchCmd, MachineTelemetry, MissionAccepted, RobotTelemetry, RouteChanged
 
 ROBOT_SPEED = 0.5  # units/s -- same as the frontend's former client-side patrol speed
 ARRIVED_HOLD_SEC = 10.0  # robot waits at the machine before resuming patrol
+MISSION_MEMORY = 32      # accepted missionIds remembered for idempotency (spec section 11)
+_SAME_POINT_EPS = 1e-6
 
 # Moved from apps/host-twin/hooks/useThreeScene.ts DEFAULT_PATROLS (spec section 7).
 DEFAULT_PATROLS: dict[str, list[tuple[float, float]]] = {
@@ -26,6 +29,25 @@ def patrol_route(robot_id: str, home: tuple[float, float]) -> list[tuple[float, 
         return list(DEFAULT_PATROLS[robot_id])
     x, z = home
     return [(x, z), (x + 4, z), (x + 4, z + 4), (x, z + 4)]
+
+
+def dispatch_route(path: list[list[float]], start: tuple[float, float],
+                   target: tuple[float, float]) -> list[tuple[float, float]]:
+    """Waypoints a dispatched robot follows: the given path, always ending at the target
+    machine; an empty path is a straight drive from `start`."""
+    route = [(float(x), float(y)) for x, y in path] or [start]
+    lx, ly = route[-1]
+    if math.hypot(target[0] - lx, target[1] - ly) > _SAME_POINT_EPS:
+        route.append((float(target[0]), float(target[1])))
+    return route
+
+
+def route_length(start: tuple[float, float], waypoints: list[tuple[float, float]]) -> float:
+    total, (px, py) = 0.0, start
+    for x, y in waypoints:
+        total += math.hypot(x - px, y - py)
+        px, py = x, y
+    return total
 
 
 class MachineDevice:
@@ -73,6 +95,8 @@ class RobotDevice:
         self._path_type = "idle_patrol"
         self._target: str | None = None
         self._mission_id: str | None = None
+        # Not cleared on patrol: a late redelivery of a finished or replaced mission must not restart it.
+        self._accepted_missions: deque[str] = deque(maxlen=MISSION_MEMORY)
         self._arrived_until: float | None = None
         self._start_patrol(now)
 
@@ -95,10 +119,10 @@ class RobotDevice:
         )
 
     def dispatch(self, cmd: DispatchCmd, target_xy: tuple[float, float], now: float) -> None:
-        if cmd.missionId == self._mission_id:
+        if cmd.missionId in self._accepted_missions:
             return  # QoS 1 may redeliver; missionId makes acceptance idempotent
-        path = [(float(x), float(y)) for x, y in cmd.path] or [(self.x, self.y), target_xy]
-        self._waypoints = path
+        self._accepted_missions.append(cmd.missionId)
+        self._waypoints = dispatch_route(cmd.path, (self.x, self.y), target_xy)
         self._index = 0
         self._path_type = "dispatch"
         self._target = cmd.targetMachineId
@@ -142,11 +166,7 @@ class RobotDevice:
         self._events.append(Arrived(ts=_ms(now), missionId=self._mission_id))
 
     def _remaining_distance(self) -> float:
-        total, px, py = 0.0, self.x, self.y
-        for x, y in self._waypoints[self._index:]:
-            total += math.hypot(x - px, y - py)
-            px, py = x, y
-        return total
+        return route_length((self.x, self.y), self._waypoints[self._index:])
 
     def _perimeter(self) -> float:
         wps = self._waypoints
