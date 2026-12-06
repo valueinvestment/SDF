@@ -65,14 +65,14 @@
 - Modify: `apps/backend-sim/pyproject.toml`, `apps/backend-sim/uv.lock`
 - Create: `.gitattributes`
 
-- [ ] **Step 1: Add aiomqtt**
+- [x] **Step 1: Add aiomqtt**
 
 ```bash
 cd apps/backend-sim && uv add aiomqtt
 ```
 Expected: `pyproject.toml` dependencies gain `aiomqtt>=...`, `uv.lock` updated.
 
-- [ ] **Step 2: Verify the aiomqtt names this plan relies on**
+- [x] **Step 2: Verify the aiomqtt names this plan relies on**
 
 ```bash
 cd apps/backend-sim && .venv/Scripts/python.exe - <<'EOF'
@@ -90,14 +90,14 @@ EOF
 Expected: every line prints `True`; `Will` accepts `(topic, payload, qos, retain)`.
 If any name differs: use the installed name everywhere this plan writes `identifier=`, `clean_session=`, `will=`, `aiomqtt.Will(...)`, `client._client.socket()`, and say so in the Task 1 commit message.
 
-- [ ] **Step 3: Verify uvicorn uses a Selector loop on Windows under `--reload`**
+- [x] **Step 3: Verify uvicorn uses a Selector loop on Windows under `--reload`**
 
 ```bash
 cd apps/backend-sim && .venv/Scripts/python.exe -c "import inspect, uvicorn.loops.asyncio as m; print(inspect.getsource(m))"
 ```
 Expected: source shows `SelectorEventLoop` chosen on win32 when `use_subprocess` is true (the `--reload` path). Record the observed rule in the commit message. If not, add to `HOW_TO_RUN.md` in Task 18 that Windows-local MQTT mode must be run via Docker.
 
-- [ ] **Step 4: Register the pytest marker**
+- [x] **Step 4: Register the pytest marker**
 
 Append to `apps/backend-sim/pyproject.toml`:
 
@@ -108,7 +108,7 @@ markers = [
 ]
 ```
 
-- [ ] **Step 5: Pin LF for files mounted into Linux containers**
+- [x] **Step 5: Pin LF for files mounted into Linux containers**
 
 Create `.gitattributes` at repo root:
 
@@ -118,12 +118,12 @@ deploy/** text eol=lf
 apps/backend-sim/Dockerfile text eol=lf
 ```
 
-- [ ] **Step 6: Baseline still green**
+- [x] **Step 6: Baseline still green**
 
 Run: `cd apps/backend-sim && .venv/Scripts/python.exe -m pytest -q`
 Expected: `74 passed`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add apps/backend-sim/pyproject.toml apps/backend-sim/uv.lock .gitattributes
@@ -138,7 +138,7 @@ git commit -m "chore(phase10): add aiomqtt, mqtt pytest marker, LF for deploy fi
 - Create: `apps/backend-sim/telemetry/__init__.py` (empty), `apps/backend-sim/telemetry/topics.py`
 - Test: `apps/backend-sim/tests/test_topics.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import pytest
@@ -188,12 +188,12 @@ def test_fixed_topics():
     ]
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_topics.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'telemetry'`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `apps/backend-sim/telemetry/topics.py`:
 
@@ -255,12 +255,12 @@ def bridge_subscriptions(site: str) -> list[str]:
     return [f"sdf/{site}/+/+/{channel}" for channel in BRIDGE_CHANNELS]
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_topics.py -v`
 Expected: all PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/telemetry apps/backend-sim/tests/test_topics.py
@@ -276,7 +276,7 @@ git commit -m "feat(telemetry): add MQTT topic layout and id validation"
 - Modify: `apps/backend-sim/simulator/models.py`
 - Test: `apps/backend-sim/tests/test_codec.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import pytest
@@ -356,12 +356,12 @@ def test_snapshot_src_ts_defaults_to_empty():
     assert SensorSnapshot(ts=1, machines={}, robots={}).srcTs == {}
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_codec.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'telemetry.codec'`.
 
-- [ ] **Step 3: Implement codec**
+- [x] **Step 3: Implement codec**
 
 `apps/backend-sim/telemetry/codec.py`:
 
@@ -472,7 +472,7 @@ def decode_event(raw: bytes) -> RouteChanged | MissionAccepted | Arrived:
     return _EVENT_ADAPTER.validate_json(raw)
 ```
 
-- [ ] **Step 4: Extend the snapshot models**
+- [x] **Step 4: Extend the snapshot models**
 
 In `apps/backend-sim/simulator/models.py` change:
 
@@ -493,12 +493,12 @@ class SensorSnapshot(BaseModel):
     srcTs: Dict[str, int] = {}  # device id -> last telemetry publish time (unix ms); measurement (a)
 ```
 
-- [ ] **Step 5: Run to verify it passes**
+- [x] **Step 5: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_codec.py tests/test_models.py -v`
 Expected: all PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add apps/backend-sim/telemetry/codec.py apps/backend-sim/simulator/models.py apps/backend-sim/tests/test_codec.py
@@ -513,7 +513,7 @@ git commit -m "feat(telemetry): add wire payload codec, offline robot status, sr
 - Create: `apps/backend-sim/telemetry/backoff.py`, `apps/backend-sim/telemetry/reconnect.py`
 - Test: `apps/backend-sim/tests/test_backoff.py`, `apps/backend-sim/tests/test_reconnect.py`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/test_backoff.py`:
 
@@ -608,12 +608,12 @@ async def test_cancellation_stops_the_loop():
         await task
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_backoff.py tests/test_reconnect.py -v`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `telemetry/backoff.py`:
 
@@ -685,12 +685,12 @@ async def reconnect_forever(
         await sleep(delay)
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_backoff.py tests/test_reconnect.py -v`
 Expected: all PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/telemetry/backoff.py apps/backend-sim/telemetry/reconnect.py apps/backend-sim/tests/test_backoff.py apps/backend-sim/tests/test_reconnect.py
@@ -705,7 +705,7 @@ git commit -m "feat(telemetry): add jittered backoff and shared reconnect loop"
 - Create: `apps/backend-sim/telemetry/store.py`
 - Test: `apps/backend-sim/tests/test_device_store.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 from telemetry.codec import DeviceStatus, MachineTelemetry, RobotTelemetry, RouteChanged
@@ -825,12 +825,12 @@ def test_robot_path_detail_from_route():
     assert store.robot_path_detail("M1") is None
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_device_store.py -v`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `telemetry/store.py`:
 
@@ -958,12 +958,12 @@ class DeviceStateStore:
         return {"devices_online": online, "devices_offline": len(self._devices) - online}
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_device_store.py -v`
 Expected: all PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/telemetry/store.py apps/backend-sim/tests/test_device_store.py
@@ -978,7 +978,7 @@ git commit -m "feat(telemetry): add DeviceStateStore with stale + LWT offline ru
 - Create: `apps/backend-sim/simulator/devices.py`
 - Test: `apps/backend-sim/tests/test_devices.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import random
@@ -1066,12 +1066,12 @@ def test_route_event_can_be_regenerated_for_reconnects():
     assert again.waypoints == first.waypoints and again.ts == 7000
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_devices.py -v`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `simulator/devices.py`:
 
@@ -1207,12 +1207,12 @@ class RobotDevice:
                 return
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_devices.py -v`
 Expected: all PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/simulator/devices.py apps/backend-sim/tests/test_devices.py
@@ -1227,7 +1227,7 @@ git commit -m "feat(simulator): add transport-agnostic machine and patrolling ro
 - Create: `apps/backend-sim/simulator/fleet.py`
 - Test: `apps/backend-sim/tests/test_fleet.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 from simulator.fleet import DEFAULT_ENTITIES, Fleet
@@ -1309,12 +1309,12 @@ def test_removed_faulted_machine_releases_scheduler():
     assert [t.status for _, _, t in out] == ["fault"]
 ```
 
-- [ ] **Step 2: Run to verify it fails**
+- [x] **Step 2: Run to verify it fails**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_fleet.py -v`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `simulator/fleet.py`:
 
@@ -1412,12 +1412,12 @@ class Fleet:
         return dev.route_event(now) if isinstance(dev, RobotDevice) else None
 ```
 
-- [ ] **Step 4: Run to verify it passes**
+- [x] **Step 4: Run to verify it passes**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_fleet.py -v`
 Expected: all PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/simulator/fleet.py apps/backend-sim/tests/test_fleet.py
@@ -1432,7 +1432,7 @@ git commit -m "feat(simulator): add Fleet with entity reconcile and fleet-wide f
 - Create: `apps/backend-sim/telemetry/transport.py`, `telemetry/collector.py`, `telemetry/factory.py`, `telemetry/snapshot.py`, `telemetry/transitions.py`
 - Test: `apps/backend-sim/tests/test_loopback_transport.py`, `tests/test_device_store_collector.py`, `tests/test_transitions.py`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/test_loopback_transport.py`:
 
@@ -1532,12 +1532,12 @@ def test_fault_to_offline_counts_as_leaving():
     assert detect_fault_transitions({"M1": "fault"}, {"M1": "offline"}) == ([], ["M1"])
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [x] **Step 2: Run to verify they fail**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_loopback_transport.py tests/test_device_store_collector.py tests/test_transitions.py -v`
 Expected: FAIL — modules not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `telemetry/transport.py`:
 
@@ -1690,12 +1690,12 @@ def detect_fault_transitions(previous: dict[str, str], current: dict[str, str]) 
     return entered, left
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_loopback_transport.py tests/test_device_store_collector.py tests/test_transitions.py -v`
 Expected: all PASS. (`test_factory_defaults_to_loopback_and_rejects_unknown` does not import aiomqtt.)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/backend-sim/telemetry apps/backend-sim/tests/test_loopback_transport.py apps/backend-sim/tests/test_device_store_collector.py apps/backend-sim/tests/test_transitions.py
@@ -1746,6 +1746,16 @@ async def test_sync_entities_reaches_transport_detail_sim_and_registry():
     assert gw.get_entity_category("R7") == "robot"
     assert gw.get_entity_position("M7") == (1.0, 2.0)
     assert gw.get_entity_position("bad/id") is None
+
+
+@pytest.mark.asyncio
+async def test_duplicate_ids_keep_the_last_entry():
+    transport = FakeTransport()
+    gw = WebSocketGateway(transport=transport)
+    await gw.apply_entities([FleetEntity(id="X", kind="robot", x=0, z=0),
+                             FleetEntity(id="X", kind="machine", x=1, z=1)])
+    assert [(e.id, e.kind) for e in transport.published[-1]] == [("X", "machine")]
+    assert gw.get_entity_category("X") == "machine"
 
 
 @pytest.mark.asyncio
@@ -1912,6 +1922,9 @@ from telemetry.topics import TopicError, validate_id
 
     async def apply_entities(self, entities: list[FleetEntity]) -> None:
         """Single path for the desired device set: frontend sync and startup defaults."""
+        # Dedupe once at the boundary (last entry wins) so store, fleet, detail_sim and the
+        # retained MQTT payload all agree on one kind/position per id.
+        entities = list({e.id: e for e in entities}.values())
         valid: list[FleetEntity] = []
         for e in entities:
             try:
@@ -2572,6 +2585,8 @@ class MqttTransport:
         self.invalid_msgs = 0
 
     async def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return  # idempotent: a second start() must not leak a second bridge task
         self._task = asyncio.create_task(reconnect_forever(
             self._session, label="mqtt-bridge", errors=(aiomqtt.MqttError, OSError),
             sleep=self._sleep, rand=self._rand, on_retry=self._on_retry,
@@ -2592,10 +2607,11 @@ class MqttTransport:
             async with self._client_factory() as client:
                 self._client = client
                 self.broker_state = "connected"
-                connected()
-                print("[mqtt-bridge] connected", flush=True)
                 for topic in bridge_subscriptions(self._site):
                     await client.subscribe(topic, qos=1)
+                connected()   # reset backoff only once subscriptions succeeded (a broker that
+                              # accepts CONNECT but rejects SUBSCRIBE must not be hammered at 1s)
+                print("[mqtt-bridge] connected", flush=True)
                 if self._entities is not None:
                     await self._publish_entities(client)
                 async for message in client.messages:
@@ -2737,6 +2753,14 @@ async def test_bad_entities_payload_is_ignored():
 
 
 @pytest.mark.asyncio
+async def test_entities_with_unusable_ids_are_skipped():
+    runner, links = make()
+    await runner.on_entities(entities(FleetEntity(id="a/b", kind="robot", x=0, z=0),
+                                      FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    assert sorted(links) == ["R1"]
+
+
+@pytest.mark.asyncio
 async def test_tick_publishes_telemetry_only_for_up_links_and_events_qos1():
     runner, links = make()
     await runner.on_entities(entities(FleetEntity(id="M1", kind="machine", x=0, z=0),
@@ -2812,7 +2836,7 @@ import aiomqtt
 from simulator.fleet import Fleet
 from telemetry.codec import ChaosCommand, DeviceStatus, FleetEntities, decode, encode
 from telemetry.reconnect import reconnect_forever
-from telemetry.topics import chaos_topic, device_topic, entities_topic
+from telemetry.topics import TopicError, chaos_topic, device_topic, entities_topic, validate_id
 
 MQTT_ERRORS = (aiomqtt.MqttError, OSError)
 
@@ -2955,7 +2979,15 @@ class SimulatorRunner:
         except ValueError as e:
             print(f"[simulator] ignoring bad entities payload: {ascii(str(e))[:200]}", flush=True)
             return
-        added, removed = self._fleet.reconcile(msg.entities, self._clock())
+        valid = []
+        for e in msg.entities:
+            try:
+                validate_id(e.id)   # a bad id would make DeviceLink's topic build raise and kill this task
+            except TopicError:
+                print(f"[simulator] skipping entity with unusable id {ascii(e.id)}", flush=True)
+                continue
+            valid.append(e)
+        added, removed = self._fleet.reconcile(valid, self._clock())
         for device_id in removed:
             link = self._links.pop(device_id, None)
             if link is not None:
@@ -3014,9 +3046,9 @@ class SimulatorRunner:
 
     async def control_session(self, client_factory: Callable[[], aiomqtt.Client], connected: Callable[[], None]) -> None:
         async with client_factory() as client:
-            connected()
             await client.subscribe(entities_topic(self._site), qos=1)
             await client.subscribe(chaos_topic(self._site), qos=1)
+            connected()
             print("[simulator] control connected", flush=True)
             async for message in client.messages:
                 payload = message.payload if isinstance(message.payload, (bytes, bytearray)) else b""
