@@ -67,3 +67,28 @@ async def test_chain_uses_broadcast_values_and_entity_position(monkeypatch):
     assert seen["pos"] == (3.0, 4.0)
     assert seen["robots"]["R1"]["status"] == "offline"
     assert any(m["type"] == "robot_dispatch" for m in gw.sent)
+
+
+@pytest.mark.asyncio
+async def test_agent_b_sees_robots_from_snapshot_taken_after_agent_a(monkeypatch):
+    seen = {}
+    latest = LatestSnapshot()
+    latest.set(snapshot())
+
+    async def fake_a(machine_id, history, client):
+        # world moves on while the LLM call runs
+        latest.set(SensorSnapshot(ts=9, machines={}, robots={"R3": RobotState(x=7, y=7, heading=0, status="idle")}))
+        return AnomalyReport(severity="high", classification="x", affected_components=[], confidence=0.9)
+
+    async def fake_b(machine_id, machine_pos, report, robot_states, client):
+        seen["robots"] = robot_states
+        return DispatchPlan(robotId="R3", path=[[7, 7]], eta_seconds=1.0)
+
+    async def fake_c(machine_id, report, dispatch, client):
+        return {"recommendation": "immediate_repair", "rationale": "", "fallback": False}
+
+    monkeypatch.setattr(orch_mod, "run_agent_a", fake_a)
+    monkeypatch.setattr(orch_mod, "run_agent_b", fake_b)
+    monkeypatch.setattr(orch_mod, "run_agent_c", fake_c)
+    await AgentOrchestrator(EventBus(), FakeGateway({"M1": (3.0, 4.0)}), latest)._run_chain("M1")
+    assert list(seen["robots"]) == ["R3"]

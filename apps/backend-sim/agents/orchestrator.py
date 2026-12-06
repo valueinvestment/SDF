@@ -91,8 +91,10 @@ class AgentOrchestrator:
         if machine_pos is None:
             await self._emit("B", "error", "Machine position unknown")
             return
+        # Agent A's LLM call can take a long time: dispatch against the robots as they are now.
+        robot_snapshot = self._latest.get() or snapshot
         robot_states = {rid: {"x": r.x, "y": r.y, "status": r.status}
-                        for rid, r in snapshot.robots.items()}
+                        for rid, r in robot_snapshot.robots.items()}
         dispatch = await run_agent_b(machine_id, machine_pos, report, robot_states, self._client)
         await self._emit("B", "complete" if not dispatch.fallback else "error",
                          f"Dispatching {dispatch.robotId} → {machine_id} (ETA {dispatch.eta_seconds:.0f}s)")

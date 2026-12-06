@@ -1,7 +1,36 @@
 import json
+import math
 from fastapi import WebSocket
 from telemetry.codec import FleetEntity
 from telemetry.topics import TopicError, validate_id
+
+def _coord(v) -> float | None:
+    """A finite float from an int/float or a numeric string; None otherwise."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        f = float(v)
+    elif isinstance(v, str):
+        try:
+            f = float(v)
+        except ValueError:
+            return None
+    else:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _parse_entity(e) -> FleetEntity | None:
+    if not isinstance(e, dict):
+        return None
+    eid, kind = e.get("id"), e.get("category")
+    if not isinstance(eid, str) or kind not in ("machine", "robot"):
+        return None
+    x, z = _coord(e.get("x")), _coord(e.get("z"))
+    if x is None or z is None:
+        return None
+    return FleetEntity(id=eid, kind=kind, x=x, z=z)
+
 
 class WebSocketGateway:
     def __init__(self, transport=None, detail_sim=None):
@@ -27,6 +56,8 @@ class WebSocketGateway:
             msg = json.loads(raw)
         except Exception:
             return
+        if not isinstance(msg, dict):
+            return
         t = msg.get("type")
         if t == "subscribe_detail":
             self._detail_subscriptions[ws] = msg["payload"]["entityId"]
@@ -35,12 +66,19 @@ class WebSocketGateway:
         elif t == "sync_entities":
             await self._handle_sync_entities(msg.get("payload", {}))
 
-    async def _handle_sync_entities(self, payload: dict) -> None:
-        entities = [
-            FleetEntity(id=e["id"], kind=e["category"], x=float(e["x"]), z=float(e["z"]))
-            for e in payload.get("entities", [])
-            if e.get("category") in ("machine", "robot")
-        ]
+    async def _handle_sync_entities(self, payload) -> None:
+        raw = payload.get("entities") if isinstance(payload, dict) else None
+        if not isinstance(raw, list):
+            # No usable entity list: ignore rather than wipe the fleet.
+            print(f"[gateway] sync_entities ignored: no entity list in {type(payload).__name__} payload", flush=True)
+            return
+        entities: list[FleetEntity] = []
+        for e in raw:
+            entity = _parse_entity(e)
+            if entity is None:
+                print(f"[gateway] skipped malformed entity {ascii(e)[:200]}", flush=True)
+                continue
+            entities.append(entity)
         await self.apply_entities(entities)
 
     async def apply_entities(self, entities: list[FleetEntity]) -> None:
@@ -81,9 +119,9 @@ class WebSocketGateway:
 
     async def broadcast(self, message: dict) -> None:
         try:
-            data = json.dumps(message)
+            data = json.dumps(message, allow_nan=False)
         except Exception as e:
-            print(f"[broadcast] json.dumps failed: {e}", flush=True)
+            print(f"[broadcast] json.dumps failed: {ascii(str(e))}", flush=True)
             return
         dead: set[WebSocket] = set()
         for client in list(self._clients):
@@ -95,7 +133,11 @@ class WebSocketGateway:
 
     async def broadcast_detail(self, entity_id: str, message: dict) -> None:
         """Send only to clients subscribed to entity_id"""
-        data = json.dumps(message)
+        try:
+            data = json.dumps(message, allow_nan=False)
+        except Exception as e:
+            print(f"[broadcast_detail] json.dumps failed for {ascii(entity_id)}: {ascii(str(e))}", flush=True)
+            return
         dead: set[WebSocket] = set()
         for ws, eid in list(self._detail_subscriptions.items()):
             if eid == entity_id:

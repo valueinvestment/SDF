@@ -53,6 +53,7 @@ async def simulation_loop():
     DeviceStateStore; DeviceStoreCollector feeds it through CollectorRegistry so plugin
     collectors and PipelineStages keep working. Faults are produced by the devices
     themselves -- this loop only reacts to status transitions."""
+    global _last_status
     while True:
         try:
             machines = {}
@@ -70,10 +71,9 @@ async def simulation_loop():
             )
             latest_snapshot.set(snapshot)  # before anomaly events, so agents read this tick
 
-            entered, left = detect_fault_transitions(
+            entered, left, _last_status = detect_fault_transitions(
                 _last_status, {mid: s.status for mid, s in machines.items()}
             )
-            _last_status.update({mid: s.status for mid, s in machines.items()})
             for mid in entered:
                 await bus.publish({"type": "anomaly_detected", "machineId": mid})
             for mid in left:
@@ -147,6 +147,7 @@ async def lifespan(app):
     collector_registry.stop_all()
     for t in tasks:
         t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     await transport.stop()
 
 app = FastAPI(title="SDF Digital Twin Backend", lifespan=lifespan)

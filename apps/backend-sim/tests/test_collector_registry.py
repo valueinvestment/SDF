@@ -149,3 +149,40 @@ def test_get_all_errors_returns_a_copy_not_a_live_reference():
     errors = registry.get_all_errors()
     errors["c1"].append(PluginErrorEntry(message="mutated", ts=999.0))
     assert len(registry.get_all_errors()["c1"]) == 1
+
+
+def test_register_rejects_machine_currently_in_device_store():
+    from telemetry.collector import DeviceStoreCollector
+    from telemetry.store import DeviceStateStore
+    store = DeviceStateStore()
+    registry = CollectorRegistry()
+    registry.register(DeviceStoreCollector(store))  # registered while the store is empty
+    store.set_known_devices({"M1": "machine"})
+    with pytest.raises(ValueError, match="already owned by collector 'devices'"):
+        registry.register(FakeCollector("plugin", ["M1"]))
+
+
+@pytest.mark.asyncio
+async def test_poll_once_ignores_ids_the_collector_does_not_own():
+    registry = CollectorRegistry()
+    collector = FakeCollector("c1", ["M1"], states={"M1": make_state(), "M9": make_state("fault")})
+    registry.register(collector)
+    await registry.poll_once("c1")
+    assert registry.get_cached_state("M1") is not None
+    assert registry.get_cached_state("M9") is None
+
+
+@pytest.mark.asyncio
+async def test_poll_once_skips_ids_claimed_by_another_collector_and_reports_once():
+    registry = CollectorRegistry()
+    live = FakeCollector("devices", [])
+    registry.register(live)
+    registry.register(FakeCollector("plugin", ["M1"]))
+    live.machine_ids = ["M1"]  # live set grew into the plugin's id after registration
+    live._states = {"M1": make_state("fault")}
+    await registry.poll_once("devices")
+    await registry.poll_once("devices")
+    assert registry.get_cached_state("M1") is None
+    errors = registry.get_all_errors()
+    assert len(errors["devices"]) == 1
+    assert "M1" in errors["devices"][0].message

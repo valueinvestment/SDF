@@ -1,0 +1,118 @@
+import pytest
+from simulator.fleet import DEFAULT_ENTITIES, Fleet
+from simulator.mqtt_runner import SimulatorRunner
+from telemetry.codec import ChaosCommand, FleetEntities, FleetEntity, encode
+
+
+class FakeLink:
+    def __init__(self, kind, device_id, on_connected):
+        self.kind, self.device_id, self.on_connected = kind, device_id, on_connected
+        self.is_up = False
+        self.calls: list[str] = []
+        self.published: list[tuple[str, object, int]] = []
+
+    def start(self):
+        self.calls.append("start")
+        self.is_up = True
+
+    async def stop(self, clear: bool = False):
+        self.calls.append(f"stop(clear={clear})")
+        self.is_up = False
+
+    async def crash(self):
+        self.calls.append("crash")
+        self.is_up = False
+
+    async def publish(self, channel, model, qos):
+        self.published.append((channel, model, qos))
+        return True
+
+
+def make(chaos=True):
+    links: dict[str, FakeLink] = {}
+
+    def factory(kind, device_id, on_connected):
+        link = FakeLink(kind, device_id, on_connected)
+        links[device_id] = link
+        return link
+
+    runner = SimulatorRunner(site="local", fleet=Fleet(seed=1, now=0.0), link_factory=factory,
+                             clock=lambda: 0.0, chaos_enabled=chaos)
+    return runner, links
+
+
+def entities(*ents):
+    return encode(FleetEntities(ts=1, entities=list(ents)))
+
+
+@pytest.mark.asyncio
+async def test_entities_start_and_stop_links():
+    runner, links = make()
+    await runner.on_entities(encode(FleetEntities(ts=1, entities=DEFAULT_ENTITIES)))
+    assert sorted(links) == ["M1", "M2", "M3", "M4", "M5", "R1", "R2", "R3"]
+    assert all(l.calls == ["start"] for l in links.values())
+    await runner.on_entities(entities(FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    assert links["M1"].calls == ["start", "stop(clear=True)"]
+    assert links["R1"].calls == ["start"]
+
+
+@pytest.mark.asyncio
+async def test_bad_entities_payload_is_ignored():
+    runner, links = make()
+    await runner.on_entities(b"{nope")
+    assert links == {}
+
+
+@pytest.mark.asyncio
+async def test_entities_with_unusable_ids_are_skipped():
+    runner, links = make()
+    await runner.on_entities(entities(FleetEntity(id="a/b", kind="robot", x=0, z=0),
+                                      FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    assert sorted(links) == ["R1"]
+
+
+@pytest.mark.asyncio
+async def test_tick_publishes_telemetry_only_for_up_links_and_events_qos1():
+    runner, links = make()
+    await runner.on_entities(entities(FleetEntity(id="M1", kind="machine", x=0, z=0),
+                                      FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    links["M1"].is_up = False
+    await runner.tick_once(now=0.1, dt=0.1)
+    assert links["M1"].published == []
+    channels = [(c, q) for c, _, q in links["R1"].published]
+    assert ("telemetry", 0) in channels and ("event", 1) in channels
+
+
+@pytest.mark.asyncio
+async def test_on_connected_republishes_robot_route():
+    runner, links = make()
+    await runner.on_entities(entities(FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    await runner.on_link_connected(links["R1"])
+    channel, model, qos = links["R1"].published[-1]
+    assert (channel, qos, model.type) == ("event", 1, "route_changed")
+
+
+@pytest.mark.asyncio
+async def test_chaos_crash_and_revive():
+    runner, links = make(chaos=True)
+    await runner.on_entities(entities(FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    await runner.on_chaos(encode(ChaosCommand(deviceId="R1", action="crash")))
+    await runner.on_chaos(encode(ChaosCommand(deviceId="R1", action="revive")))
+    await runner.on_chaos(encode(ChaosCommand(deviceId="nope", action="crash")))
+    assert links["R1"].calls == ["start", "crash", "start"]
+
+
+@pytest.mark.asyncio
+async def test_chaos_ignored_when_disabled():
+    runner, links = make(chaos=False)
+    await runner.on_entities(entities(FleetEntity(id="R1", kind="robot", x=10, z=10)))
+    await runner.on_chaos(encode(ChaosCommand(deviceId="R1", action="crash")))
+    assert links["R1"].calls == ["start"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_stops_every_link_without_clearing():
+    runner, links = make()
+    await runner.on_entities(entities(FleetEntity(id="M1", kind="machine", x=0, z=0)))
+    await runner.shutdown()
+    assert links["M1"].calls == ["start", "stop(clear=False)"]

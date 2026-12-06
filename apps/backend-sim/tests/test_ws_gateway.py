@@ -47,3 +47,88 @@ async def test_apply_entities_directly():
     await gw.apply_entities([FleetEntity(id="M1", kind="machine", x=3, z=3)])
     assert gw.get_entity_category("M1") == "machine"
     assert transport.published[-1][0].id == "M1"
+
+
+class FakeWs:
+    def __init__(self):
+        self.sent: list[str] = []
+
+    async def send_text(self, data):
+        self.sent.append(data)
+
+
+def _sync(entities_payload) -> str:
+    return json.dumps({"type": "sync_entities", "payload": entities_payload})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [
+    {"category": "machine", "x": 1, "z": 2},                 # missing id
+    {"id": 7, "category": "machine", "x": 1, "z": 2},        # non-str id
+    {"id": "M9", "category": "machine", "x": None, "z": 2},  # x null
+    {"id": "M9", "category": "machine", "z": 2},             # x missing
+    {"id": "M9", "category": "machine", "x": "nan", "z": 2}, # NaN string
+    {"id": "M9", "category": "machine", "x": "inf", "z": 2}, # inf string
+    {"id": "M9", "category": "machine", "x": "abc", "z": 2}, # non-numeric string
+    {"id": "M9", "category": "machine", "x": True, "z": 2},  # bool
+    {"id": "M9", "category": "machine", "x": [1], "z": 2},   # list
+    {"id": "M9", "category": "conveyor", "x": 1, "z": 2},    # unknown category
+    "M9",                                                    # non-dict entry
+    None,                                                    # null entry
+])
+async def test_malformed_entity_is_skipped_and_rest_synced(bad):
+    transport = FakeTransport()
+    gw = WebSocketGateway(transport=transport)
+    good = {"id": "M1", "category": "machine", "x": 1, "z": 2}
+    await gw.handle_client_message(None, _sync({"entities": [bad, good]}))
+    assert [e.id for e in transport.published[-1]] == ["M1"]
+
+
+@pytest.mark.asyncio
+async def test_numeric_string_coordinates_still_accepted():
+    transport = FakeTransport()
+    gw = WebSocketGateway(transport=transport)
+    await gw.handle_client_message(None, _sync({"entities": [
+        {"id": "M1", "category": "machine", "x": "1.5", "z": "-2"}]}))
+    assert gw.get_entity_position("M1") == (1.5, -2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [None, "x", [1], {"entities": None}, {"entities": "M1"}, {}])
+async def test_unusable_payload_is_ignored_not_wiping_fleet(payload):
+    transport = FakeTransport()
+    gw = WebSocketGateway(transport=transport)
+    await gw.apply_entities([FleetEntity(id="M1", kind="machine", x=0, z=0)])
+    await gw.handle_client_message(None, _sync(payload))
+    assert len(transport.published) == 1
+    assert gw.get_entity_category("M1") == "machine" and gw.get_entity_position("M1") == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_non_object_message_is_ignored():
+    gw = WebSocketGateway(transport=FakeTransport())
+    await gw.handle_client_message(None, "[1, 2]")
+    await gw.handle_client_message(None, "5")
+
+
+@pytest.mark.asyncio
+async def test_broadcast_refuses_nan():
+    gw = WebSocketGateway()
+    ws = FakeWs()
+    gw._clients.add(ws)
+    await gw.broadcast({"v": float("nan")})
+    assert ws.sent == []
+    await gw.broadcast({"v": 1.0})
+    assert ws.sent == ['{"v": 1.0}']
+
+
+@pytest.mark.asyncio
+async def test_broadcast_detail_refuses_nan():
+    gw = WebSocketGateway()
+    ws = FakeWs()
+    gw._clients.add(ws)
+    gw._detail_subscriptions[ws] = "M1"
+    await gw.broadcast_detail("M1", {"v": float("inf")})
+    assert ws.sent == []
+    await gw.broadcast_detail("M1", {"v": 2})
+    assert ws.sent == ['{"v": 2}']
