@@ -3,9 +3,10 @@
 import math
 import random
 
-from telemetry.codec import MachineTelemetry, RobotTelemetry, RouteChanged
+from telemetry.codec import Arrived, DispatchCmd, MachineTelemetry, MissionAccepted, RobotTelemetry, RouteChanged
 
 ROBOT_SPEED = 0.5  # units/s -- same as the frontend's former client-side patrol speed
+ARRIVED_HOLD_SEC = 10.0  # robot waits at the machine before resuming patrol
 
 # Moved from apps/host-twin/hooks/useThreeScene.ts DEFAULT_PATROLS (spec section 7).
 DEFAULT_PATROLS: dict[str, list[tuple[float, float]]] = {
@@ -71,6 +72,8 @@ class RobotDevice:
         self._index = 0
         self._path_type = "idle_patrol"
         self._target: str | None = None
+        self._mission_id: str | None = None
+        self._arrived_until: float | None = None
         self._start_patrol(now)
 
     def _start_patrol(self, now: float) -> None:
@@ -78,15 +81,32 @@ class RobotDevice:
         self._index = 0
         self._path_type = "idle_patrol"
         self._target = None
+        self._mission_id = None
+        self._arrived_until = None
         self.status = "idle"
         self._events.append(self.route_event(now))
 
     def route_event(self, now: float) -> RouteChanged:
+        eta = 0.0 if self._path_type == "idle_patrol" else self._remaining_distance() / ROBOT_SPEED
         return RouteChanged(
             ts=_ms(now), pathType=self._path_type,
             waypoints=[[x, y] for x, y in self._waypoints],
-            targetEntityId=self._target, eta=0.0,
+            targetEntityId=self._target, eta=round(eta, 1),
         )
+
+    def dispatch(self, cmd: DispatchCmd, target_xy: tuple[float, float], now: float) -> None:
+        if cmd.missionId == self._mission_id:
+            return  # QoS 1 may redeliver; missionId makes acceptance idempotent
+        path = [(float(x), float(y)) for x, y in cmd.path] or [(self.x, self.y), target_xy]
+        self._waypoints = path
+        self._index = 0
+        self._path_type = "dispatch"
+        self._target = cmd.targetMachineId
+        self._mission_id = cmd.missionId
+        self._arrived_until = None
+        self.status = "dispatched"
+        self._events.append(MissionAccepted(ts=_ms(now), missionId=cmd.missionId))
+        self._events.append(self.route_event(now))
 
     def set_home(self, home: tuple[float, float], now: float) -> None:
         if home == self.home:
@@ -101,11 +121,32 @@ class RobotDevice:
 
     def tick(self, now: float, dt: float) -> RobotTelemetry:
         self._seq += 1
-        self._advance(ROBOT_SPEED * dt, now)
+        reported = self.status
+        if self.status == "dispatched":
+            self.status = "moving"          # "dispatched" is reported for exactly one tick
+        elif self.status == "arrived":
+            if now >= self._arrived_until:
+                self._start_patrol(now)
+                reported = self.status
+        else:
+            self._advance(ROBOT_SPEED * dt, now)
+            reported = self.status          # may have become "arrived"
         return RobotTelemetry(
             ts=_ms(now), seq=self._seq, x=round(self.x, 2), y=round(self.y, 2),
-            heading=round(self.heading, 1), status=self.status,
+            heading=round(self.heading, 1), status=reported,
         )
+
+    def _arrive(self, now: float) -> None:
+        self.status = "arrived"
+        self._arrived_until = now + ARRIVED_HOLD_SEC
+        self._events.append(Arrived(ts=_ms(now), missionId=self._mission_id))
+
+    def _remaining_distance(self) -> float:
+        total, px, py = 0.0, self.x, self.y
+        for x, y in self._waypoints[self._index:]:
+            total += math.hypot(x - px, y - py)
+            px, py = x, y
+        return total
 
     def _perimeter(self) -> float:
         wps = self._waypoints
@@ -119,7 +160,8 @@ class RobotDevice:
             perimeter = self._perimeter()
             if perimeter > 0:
                 step %= perimeter
-        # Bounded loop: a route whose points coincide must not spin forever.
+        # Bounded loop: a route whose points coincide must not spin forever. A dispatch
+        # route is not a loop, so no modulo there: len+1 iterations reach its end (arrival).
         for _ in range(len(self._waypoints) + 1):
             if step <= 0 or not self._waypoints:
                 return
@@ -133,7 +175,11 @@ class RobotDevice:
                 step -= dist
                 self._index += 1
                 if self._index >= len(self._waypoints):
-                    self._index = 0
+                    if self._path_type == "idle_patrol":
+                        self._index = 0
+                    else:
+                        self._arrive(now)
+                        return
             else:
                 self.x += dx / dist * step
                 self.y += dy / dist * step

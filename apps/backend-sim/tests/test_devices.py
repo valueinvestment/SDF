@@ -1,7 +1,7 @@
 import random
 import pytest
-from simulator.devices import MachineDevice, RobotDevice, patrol_route
-from telemetry.codec import RouteChanged
+from simulator.devices import ARRIVED_HOLD_SEC, ROBOT_SPEED, MachineDevice, RobotDevice, patrol_route
+from telemetry.codec import Arrived, DispatchCmd, MissionAccepted, RouteChanged
 
 
 def test_machine_normal_ranges_and_seq():
@@ -87,3 +87,70 @@ def test_route_event_can_be_regenerated_for_reconnects():
     first = r.drain_events()[0]
     again = r.route_event(now=7.0)
     assert again.waypoints == first.waypoints and again.ts == 7000
+
+
+def cmd(mission="m-1", path=None, target="M1"):
+    return DispatchCmd(missionId=mission, targetMachineId=target,
+                       path=[[2.0, 0.0]] if path is None else path, issuedAt=0)
+
+
+def fresh_robot():
+    r = RobotDevice("R9", (0.0, 0.0), now=0.0)
+    r.drain_events()
+    return r
+
+
+def test_dispatch_emits_acceptance_and_dispatch_route():
+    r = fresh_robot()
+    r.dispatch(cmd(), target_xy=(2.0, 0.0), now=1.0)
+    accepted, route = r.drain_events()
+    assert isinstance(accepted, MissionAccepted) and accepted.missionId == "m-1"
+    assert (route.pathType, route.targetEntityId, route.waypoints) == ("dispatch", "M1", [[2.0, 0.0]])
+    assert route.eta == pytest.approx(2.0 / ROBOT_SPEED)
+
+
+def test_dispatched_is_reported_once_then_robot_drives():
+    r = fresh_robot()
+    r.dispatch(cmd(), target_xy=(2.0, 0.0), now=1.0)
+    t = r.tick(now=1.1, dt=1.0)
+    assert (t.status, t.x) == ("dispatched", 0.0)
+    t = r.tick(now=2.1, dt=1.0)
+    assert (t.status, t.x) == ("moving", 0.5)
+
+
+def test_arrival_holds_then_resumes_patrol():
+    r = fresh_robot()
+    r.dispatch(cmd(), target_xy=(2.0, 0.0), now=0.0)
+    r.drain_events()
+    r.tick(now=0.0, dt=1.0)                      # dispatched
+    for i in range(1, 5):                        # 4 x 0.5 = 2.0 units
+        t = r.tick(now=float(i), dt=1.0)
+    assert (t.status, t.x) == ("arrived", 2.0)
+    (arrived,) = r.drain_events()
+    assert isinstance(arrived, Arrived) and arrived.missionId == "m-1"
+    t = r.tick(now=4.0 + ARRIVED_HOLD_SEC - 0.1, dt=1.0)
+    assert (t.status, t.x) == ("arrived", 2.0)   # holds position
+    t = r.tick(now=4.0 + ARRIVED_HOLD_SEC, dt=1.0)
+    assert t.status == "idle"
+    (route,) = r.drain_events()
+    assert route.pathType == "idle_patrol"
+
+
+def test_empty_path_drives_straight_to_the_target():
+    r = fresh_robot()
+    r.tick(now=0.5, dt=1.0)                       # move a bit along the patrol first: (0.5, 0)
+    r.drain_events()
+    r.dispatch(cmd(path=[]), target_xy=(0.5, 3.0), now=1.0)
+    _, route = r.drain_events()
+    assert route.waypoints == [[0.5, 0.0], [0.5, 3.0]]
+
+
+def test_duplicate_mission_is_ignored_and_new_mission_replaces():
+    r = fresh_robot()
+    r.dispatch(cmd("m-1"), target_xy=(2.0, 0.0), now=0.0)
+    r.drain_events()
+    r.dispatch(cmd("m-1"), target_xy=(2.0, 0.0), now=0.5)   # QoS1 redelivery
+    assert r.drain_events() == []
+    r.dispatch(cmd("m-2", path=[[0.0, 4.0]], target="M2"), target_xy=(0.0, 4.0), now=1.0)
+    accepted, route = r.drain_events()
+    assert accepted.missionId == "m-2" and route.targetEntityId == "M2"
