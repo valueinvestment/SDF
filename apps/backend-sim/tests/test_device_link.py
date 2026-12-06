@@ -51,6 +51,7 @@ class FakeClient:
         self.eof_on_shutdown = eof_on_shutdown
         self.graceful_disconnect = False
         self.entered = False
+        self.closed = False
         self._dropped = asyncio.Event()
         self.sock = FakeSock(self)
         self._client = FakePaho(self.sock)
@@ -66,9 +67,16 @@ class FakeClient:
     async def __aexit__(self, *exc):
         if not self._dropped.is_set():
             self.graceful_disconnect = True   # aiomqtt sends DISCONNECT here
+        self.closed = True
         return False
 
     async def publish(self, topic, payload=None, qos=0, retain=False, timeout=None):
+        if self.closed:
+            raise aiomqtt.MqttError("Could not publish message")
+        if qos > 0:
+            await asyncio.sleep(0.005)   # PUBACK round trip
+            if self.closed:
+                raise aiomqtt.MqttError("Operation timed out")   # disconnected before PUBACK
         if self.hang(topic):
             await asyncio.Event().wait()   # half-open socket: never completes
         self.published.append((topic, payload, qos, retain, timeout))

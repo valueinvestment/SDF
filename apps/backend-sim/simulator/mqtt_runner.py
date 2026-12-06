@@ -148,7 +148,10 @@ class DeviceLink:
             pass
 
     async def _send_loop(self, client) -> None:
-        while not self._down:
+        # Never returns on its own: the session ends only via the reader (connection lost)
+        # or cancellation. Returning on stop would make the session DISCONNECT while
+        # stop() is still awaiting the offline status PUBACK.
+        while True:
             await self._wake.wait()
             self._wake.clear()
             while self._events and not self._down:
@@ -157,7 +160,7 @@ class DeviceLink:
             latest, self._latest = self._latest, {}
             for channel, model in latest.items():
                 if self._down:
-                    return
+                    break
                 await self._send(client, channel, model, qos=0, timeout=TELEMETRY_TIMEOUT)
 
     async def _send(self, client, channel: str, model, *, qos: int, timeout: float) -> None:
@@ -211,7 +214,6 @@ class DeviceLink:
         status (device removed), then DISCONNECT -- so the broker does not fire the LWT."""
         self._down = True
         self._discard_outbound()
-        self._wake.set()   # let an idle sender observe _down and exit
         client = self._client
         if client is not None:
             await self._announce_offline(client, clear=clear)
@@ -240,7 +242,6 @@ class DeviceLink:
         """Drop the TCP connection without DISCONNECT so the broker publishes the LWT."""
         self._down = True
         self._discard_outbound()
-        self._wake.set()
         client = self._client
         if client is None:
             await self._finish(cancel=True)
