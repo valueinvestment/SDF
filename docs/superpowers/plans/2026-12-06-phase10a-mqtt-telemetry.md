@@ -3999,19 +3999,19 @@ git commit -m "docs(measurements): record Phase 10 latency and disconnect measur
 **Files:**
 - Modify: `docs/ARCHITECTURE.md`, `HOW_TO_RUN.md`
 
-- [ ] **Step 1: ARCHITECTURE.md**
+- [x] **Step 1: ARCHITECTURE.md**
   - Replace the backend box that says `CollectorRegistry (polls SensorSimulator @10Hz)` and the `SensorSimulator` references with: transport (`loopback`|`mqtt`) → `DeviceStateStore` → `DeviceStoreCollector` → `CollectorRegistry` → `PipelineRegistry` → `simulation_loop`.
   - Rewrite §2.3 (currently "SensorSimulator") as "Devices and telemetry transport": `simulator/devices.py`, `simulator/fleet.py` (fault scheduler rule), `simulator/mqtt_runner.py`, topic table (copy spec §5 table), offline rules (spec §6.1), and the note that robot motion is now backend-owned.
   - Update the file tree (`sensor_simulator.py`, `simulator_collector.py` removed; `telemetry/` added).
   - Link the spec and `docs/measurements/phase10.md`. No numbers other than those in `phase10.md`.
 
-- [ ] **Step 2: HOW_TO_RUN.md**
+- [x] **Step 2: HOW_TO_RUN.md**
   - Add a "MQTT mode (docker compose)" section: `docker compose up -d --build`, frontend `pnpm --filter @sdf/host-twin dev`, `/health` telemetry block, chaos command example (`mosquitto_pub` inside the container: `docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"crash"}'`), how to run `pytest -m mqtt` in compose.
   - State that the default (`TELEMETRY_TRANSPORT` unset) is loopback and needs no broker.
   - Replace references to `SimulatorCollector` / `plugins/simulator_collector.py` with `DeviceStoreCollector` / `telemetry/collector.py`, and to machine ownership "M1–M5 owned by SimulatorCollector" with "owned by DeviceStoreCollector (collector id `devices`)".
   - Windows note from Task 1 Step 3.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add docs/ARCHITECTURE.md HOW_TO_RUN.md
@@ -4022,8 +4022,8 @@ git commit -m "docs(phase10): document MQTT telemetry pipeline and compose workf
 
 ### Task 18: Final verification
 
-- [ ] **Step 1:** `cd apps/backend-sim && .venv/Scripts/python.exe -m pytest -q` → all pass (mqtt tests skipped).
-- [ ] **Step 2:** `docker compose run --rm -e SDF_MQTT_TEST_HOST=mosquitto api uv run --group dev pytest -m mqtt -v` → 3 pass.
-- [ ] **Step 3:** `pnpm --filter @sdf/host-twin typecheck && pnpm --filter @sdf/host-twin test && pnpm --filter @sdf/host-twin lint && pnpm --filter @sdf/plugin-runtime test` → pass.
-- [ ] **Step 4:** Walk spec §13 10a acceptance checklist; for each item note the evidence (command output / observation). Any unmet item becomes a fix task before 10b starts.
-- [ ] **Step 5:** `git status` clean; push the branch: `git push -u origin feat/phase10-mqtt`.
+- [x] **Step 1:** `cd apps/backend-sim && .venv/Scripts/python.exe -m pytest -q` → all pass (mqtt tests skipped).
+- [x] **Step 2:** `docker compose run --rm -e SDF_MQTT_TEST_HOST=mosquitto api uv run --group dev pytest -m mqtt -v` → 3 pass.
+- [x] **Step 3:** `pnpm --filter @sdf/host-twin typecheck && pnpm --filter @sdf/host-twin test && pnpm --filter @sdf/host-twin lint && pnpm --filter @sdf/plugin-runtime test` → pass.
+- [x] **Step 4:** Walk spec §13 10a acceptance checklist; for each item note the evidence (command output / observation). Any unmet item becomes a fix task before 10b starts.
+- [x] **Step 5:** `git status` clean; push the branch: `git push -u origin feat/phase10-mqtt`.
