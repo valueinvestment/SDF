@@ -50,13 +50,13 @@ Two independently deployed services communicate over a single persistent WebSock
 │  FastAPI + Python + asyncio                             │
 │                                                         │
 │  ┌──────────────────────────────────────────────────┐   │
-│  │  CollectorRegistry (polls SensorSimulator @10Hz) │   │
+│  │  transport (loopback|mqtt) → DeviceStateStore    │   │
+│  │  → DeviceStoreCollector → CollectorRegistry       │   │
 │  │  → PipelineRegistry.run() per tick                │   │
 │  │  - dynamic entity list (synced from frontend)    │   │
 │  │  - default: 5 machines + 3 robots                │   │
-│  │  - fault injection picks from live machine list  │   │
-│  │  (this plugin layer wraps the original           │   │
-│  │   SensorSimulator — see §2.3)                    │   │
+│  │  - fault injection: Fleet scheduler (simulator   │   │
+│  │    process), one machine at a time — see §2.3   │   │
 │  └─────────────────────┬────────────────────────────┘   │
 │                        │                                │
 │                   EventBus (asyncio.Queue)              │
@@ -122,49 +122,91 @@ class EventBus:
 
 **[corrected]** — the doc previously implied `broadcast_loop` is what pushes `sensor_update` out to WebSocket clients. It isn't, anymore: `simulation_loop` calls `gateway.broadcast(msg)` **directly** (`main.py:97`) and *also* publishes the same message to the bus (`main.py:98`, comment: `# still notify orchestrator`). `broadcast_loop` (`main.py:103-109`) only does `await q.get()` in a loop and discards the result — its comment says outright: `# drain bus; sensor_update is already broadcast directly in simulation_loop`. Its real job today is preventing that subscriber queue from growing unbounded, not routing messages to clients. The `AgentOrchestrator`'s subscriber queue also receives `sensor_update` events but ignores them (`orchestrator.py:26` only matches `"anomaly_detected"`).
 
-### 2.3 SensorSimulator
+### 2.3 Devices and telemetry transport
 
-Generates deterministic-but-randomized sensor data. Key behaviors:
+**[rewritten for Phase 10]** — `SensorSimulator` (`simulator/sensor_simulator.py`) no
+longer exists. Sensor/position data now comes from standalone **devices** that publish
+telemetry over a pluggable **transport** (loopback, in-process, or MQTT, out-of-process)
+into a single **`DeviceStateStore`**, which `DeviceStoreCollector` feeds into the same
+`CollectorRegistry` → `PipelineRegistry` → `simulation_loop` path §2.1/§2.2 already
+describe. Full design rationale: `docs/superpowers/specs/2026-12-06-phase10-mqtt-telemetry-design.md`
+(§4–§10); measured latencies: `docs/measurements/phase10.md`.
 
-- **Normal range**: vibration 20–80 Hz, temperature 40–90°C, current 5–30A
-- **Fault range**: vibration 120–200 Hz, temperature 110–150°C, current 40–60A
-- **Fault injection**: one machine at a time, every 60–120s, lasting 30s, picks from live machine list
-- **Robot positions**: static per entity, **[corrected]** never updated at runtime by anything.
-  > Old claim: *"updated only when Agent B dispatches"*. `SensorSimulator.move_robot()` and
-  > `set_robot_status()` exist (`simulator/sensor_simulator.py:36-42`) but have **zero call
-  > sites** anywhere in the backend, including the agent chain and tests
-  > (`grep -rn "move_robot\|set_robot_status" apps/backend-sim` outside their own
-  > definitions returns nothing). Agent B's dispatch only broadcasts a `robot_dispatch`
-  > message for the frontend to animate — it never calls back into the simulator.
-- **Dynamic entity list**: `sync_entities(machines, robots)` reconciles the simulator's internal state with the frontend's placed entity list — new entities start generating data immediately on the next tick, removed entities are silently dropped
+**Devices** (`simulator/devices.py`) — pure, time-injected logic (`tick(now, dt)`), no
+I/O:
+- `MachineDevice`: emits `vibration`/`temperature`/`current` + `status`. Normal range
+  vibration 20–80 Hz, temperature 40–90°C, current 5–30A; fault range vibration
+  120–200 Hz, temperature 110–150°C, current 40–60A. `start_fault(now, duration)` is
+  called by the fleet-wide fault scheduler below, not by the device itself.
+- `RobotDevice`: follows a closed-loop patrol (`DEFAULT_PATROLS` for `R1`–`R3`, a 4-point
+  square offset from home for any other robot) or a dispatched path, at `ROBOT_SPEED =
+  0.5 units/s`. Emits `route_changed`/`mission_accepted`/`arrived` events in addition to
+  position telemetry (§7).
 
-```python
-# Called by WebSocketGateway when frontend sends sync_entities
-simulator.sync_entities(
-    machines={"press-1234": (5.0, 8.0), "M1": (3.0, 3.0), ...},
-    robots={"robot-5678": (10.0, 10.0), "R1": (10.0, 10.0), ...},
-)
-```
+**Fleet** (`simulator/fleet.py`) — owns the device set and the fault scheduler.
+`reconcile(entities, now)` adds/removes devices and updates home positions from the
+frontend's entity list. **Fault injection keeps the pre-Phase-10 rule** (one machine at a
+time, every 60–120s, lasting 30s, picked from the live machine list) — now scheduled
+fleet-wide instead of per-machine, specifically so moving it out of the api process
+doesn't multiply agent-chain (LLM) runs by the machine count.
 
-**Not previously documented:** `SensorSimulator` is no longer called directly by the main
-loop. It's wrapped by `SimulatorCollector` (`plugins/simulator_collector.py`), which
-`CollectorRegistry` polls at 10Hz (`poll_interval_sec=0.1`) and caches; `simulation_loop`
-reads that cache and runs it through `PipelineRegistry.run()` before broadcasting
-(`main.py:70-76`). The numeric ranges and 10Hz cadence above are unchanged by this — the
-Collector just wraps `simulator.tick()` — but the mechanism is a plugin-registry
-indirection this document didn't mention. This is the backend half of the plugin
-platform (Phase 0–9); see `docs/superpowers/specs/2026-07-22-plugin-platform-roadmap-v2.md`.
+**Simulator process** (`simulator/mqtt_runner.py`) — the entry point for MQTT mode:
+subscribes to `fleet/entities` to reconcile the `Fleet`, manages one `aiomqtt` client per
+device (connect/publish/disconnect lifecycle, LWT), handles `sim/chaos` (crash/revive,
+only when `SIM_CHAOS_ENABLED=1`), and publishes telemetry/status/event at 10Hz. In
+**loopback mode** (the default — no broker needed) `LoopbackTransport` runs the same
+`Fleet` inside the `api` process at 10Hz and writes straight into `DeviceStateStore`,
+skipping MQTT entirely.
+
+**Topics, payloads, QoS** (spec §5):
+
+| Topic | Direction | QoS | retained | Why |
+|---|---|---|---|---|
+| `sdf/{site}/{kind}/{id}/telemetry` | device→api | 0 | no | 10Hz, only the latest value matters; a dropped sample is stale by the next tick anyway |
+| `sdf/{site}/{kind}/{id}/status` | device (incl. LWT)→api | 1 | yes | rare transitions + a late subscriber (restarted bridge) must learn current state immediately |
+| `sdf/{site}/{kind}/{id}/event` | device→api | 1 | no | `route_changed`/`mission_accepted`/`arrived` — rare, must not be lost |
+| `sdf/{site}/robot/{id}/cmd` | api→device | 1 | no | dispatch must not be lost; never retained, so a reconnecting device doesn't replay a stale mission |
+| `sdf/{site}/fleet/entities` | api→simulator | 1 | yes | desired device set; retained so a restarted simulator recovers it immediately |
+| `sdf/{site}/sim/chaos` | measurement script→simulator | 1 | no | `crash`/`revive`, only processed when `SIM_CHAOS_ENABLED=1` |
+
+**Offline detection — `DeviceStateStore` rules** (spec §6.1), checked in order:
+1. Device not in the known entity list → ignored (`unknown_device_msgs` counter only).
+2. Known but telemetry never received → omitted from the snapshot (same as the old "not yet collected" behavior).
+3. Last reported status is `offline` and no telemetry since → **offline**.
+4. No telemetry for `SDF_STALE_SEC` (default 1.0s), measured by the api's own receive clock (monotonic, not device time) → **offline**.
+5. Otherwise → whatever status the device last reported.
+
+Offline machines keep their last sensor values with `status="offline"`; offline robots
+keep their last position/heading with `status="offline"` (the frontend renders them
+greyed out and motionless — §3.1). Recovery requires a fresh telemetry sample, not just
+an `online` status message.
+
+**Robot motion is now backend-owned**, not frontend-owned. In live mode the frontend
+renders whatever position the device reports; it no longer runs its own patrol
+simulation except in demo mode (§3.1, §8).
+
+**Removed/replaced**: `simulator/sensor_simulator.py` → `simulator/devices.py` +
+`simulator/fleet.py`. `plugins/simulator_collector.py` → `telemetry/collector.py`
+(`DeviceStoreCollector`). `plugins/installed.py` now registers `DeviceStoreCollector`
+only. `CollectorRegistry`'s machine-ownership conflict check (§2.7/`plugins/collector_registry.py`)
+is checked against each collector's **live** `machine_ids` (a property, not a
+registration-time snapshot), since `DeviceStoreCollector.machine_ids` changes as devices
+come and go.
 
 ### 2.4 DetailSimulator
 
-Generates 2Hz machine wear/thermal and robot path detail, streamed only to clients subscribed to a specific entity (`subscribe_detail` / `unsubscribe_detail`). Key behaviors:
+Generates 2Hz machine wear/thermal detail, streamed only to clients subscribed to a specific entity (`subscribe_detail` / `unsubscribe_detail`). Key behaviors:
 
 - **Machine detail**: per-component wear bars, thermal grid, operation rate
-- **Robot path**: current position + patrol waypoints derived from entity position
 - **Dynamic machines**: `sync_machines(machine_ids)` adds new entries to the wear model, removes departed ones
-- **Dynamic robots**: `sync_robots(robots)` updates the internal position map used by `get_robot_path()`
 
-**Verified** — `apps/backend-sim/simulator/detail_simulator.py` matches this description exactly, including `get_robot_path()`'s hardcoded square patrol pattern and the 2Hz tick (`main.py:129`, `await asyncio.sleep(0.5)`).
+**[corrected for Phase 10]** — the robot half of this class (`sync_robots()`,
+`has_robot()`, `get_robot_path()`) was **removed**. Robot path detail now comes from
+`DeviceStateStore.robot_path_detail()` (§2.3), built from the route the robot device
+itself last published (`route_changed` event), not from a hardcoded square pattern
+derived from entity position. `detail_loop` (`main.py`) calls `detail_sim.get_machine_detail()`
+for machines and `store.robot_path_detail()` for robots — two different sources for the
+same `machine_detail`/`robot_path` message types.
 
 ### 2.5 WebSocketGateway
 
@@ -212,19 +254,33 @@ files) and most of the test suite (13 files, not 3) were missing entirely.
 apps/backend-sim/
 ├── main.py                    # FastAPI app, lifespan wiring, simulation/detail/broadcast/dynamic-loader loops
 ├── pyproject.toml             # uv-managed dependencies
+├── Dockerfile, .dockerignore  # ← Phase 10: shared api/simulator image (command differs per service)
 ├── gateway/
 │   ├── event_bus.py           # asyncio.Queue pub/sub
 │   └── ws_gateway.py          # WebSocket manager + entity registry + sync_entities handler
 ├── simulator/
 │   ├── models.py              # Pydantic: MachineState, RobotState, SensorSnapshot
-│   ├── sensor_simulator.py    # base data generator, 20-80/120-200Hz vibration ranges etc.
-│   └── detail_simulator.py    # 2Hz machine wear/thermal + robot path, dynamic sync
-├── plugins/                    # ← plugin platform (not documented pre-2026-08-07 rewrite)
+│   ├── devices.py              # ← Phase 10: MachineDevice/RobotDevice, pure tick(now, dt) logic
+│   ├── fleet.py                # ← Phase 10: Fleet (reconcile + fault scheduler), DEFAULT_ENTITIES
+│   ├── mqtt_runner.py          # ← Phase 10: simulator process entry point (per-device MQTT clients)
+│   └── detail_simulator.py    # 2Hz machine wear/thermal (robot path moved to telemetry/store.py — §2.4)
+├── telemetry/                   # ← Phase 10: transport-agnostic device state pipeline
+│   ├── topics.py                # topic build/parse, subscription patterns (spec §5)
+│   ├── codec.py                 # payload pydantic models + encode/decode
+│   ├── store.py                 # DeviceStateStore: offline detection, snapshots, robot route (§2.3, §6.1)
+│   ├── snapshot.py              # LatestSnapshot holder read by the agent chain
+│   ├── transitions.py           # fault-entered/left detection between ticks
+│   ├── backoff.py               # exponential backoff (1s→30s, ±20% jitter), pure function
+│   ├── transport.py             # Transport protocol + LoopbackTransport
+│   ├── mqtt_transport.py        # MqttTransport: aiomqtt subscribe/reconnect/publish
+│   ├── reconnect.py             # shared reconnect loop (bridge, device links, sim control)
+│   ├── factory.py               # env vars → Transport instance
+│   └── collector.py             # DeviceStoreCollector (Collector protocol over DeviceStateStore)
+├── plugins/
 │   ├── contracts.py            # Collector / PipelineStage protocols
-│   ├── collector_registry.py   # polls registered Collectors on their own interval
+│   ├── collector_registry.py   # polls registered Collectors; ownership checked against live machine_ids
 │   ├── pipeline_registry.py    # runs registered PipelineStages over collected state
-│   ├── simulator_collector.py  # wraps SensorSimulator as a Collector
-│   ├── installed.py            # production collector/pipeline-stage registrations
+│   ├── installed.py            # registers DeviceStoreCollector (← Phase 10: replaces SimulatorCollector)
 │   ├── dynamic_loader.py       # hot-loads .py files dropped into plugins/uploaded/
 │   ├── error_detection.py      # diffs plugin error counts, emits plugin_error events
 │   └── errors.py
@@ -233,7 +289,8 @@ apps/backend-sim/
 │   ├── agent_a.py             # Diagnostic (Claude API)
 │   ├── agent_b.py             # Routing (Claude API)
 │   └── agent_c.py             # RICE Decision (Claude API)
-└── tests/                      # 13 files — see apps/backend-sim/tests/
+├── scripts/measure/            # ← Phase 10: e2e_latency.py, disconnect_latency.py, stats.py (docs/measurements/phase10.md)
+└── tests/                      # see apps/backend-sim/tests/
 ```
 
 ---
@@ -488,11 +545,12 @@ type WSMessage =
     x: number                                   // 0–20 grid units
     y: number
     heading: number                             // degrees
-    status: "idle" | "moving" | "dispatched" | "arrived"
+    status: "idle" | "moving" | "dispatched" | "arrived" | "offline"   // ← [Phase 10] "offline" added
   }>
+  srcTs?: Record<string, number>                // ← [Phase 10] per-device last telemetry publish time (unix ms)
 }
 ```
-**[corrected — minor]** `MachineStatus` also includes `"offline"` (`packages/types/src/index.ts:19`), not just the 3 values previously listed. Everything else in this block matches `SensorSnapshot`/`RobotState` exactly.
+**[corrected — minor]** `MachineStatus` also includes `"offline"` (`packages/types/src/index.ts:19`), not just the 3 values previously listed. **[Phase 10 addition]** `RobotStatus` gained `"offline"` and `SensorSnapshot` gained the optional `srcTs` field (`packages/types/src/index.ts:20,63`) — additive changes only, per the spec's additive-schema rule (§8 of `docs/superpowers/specs/2026-12-06-phase10-mqtt-telemetry-design.md`). Everything else in this block matches `SensorSnapshot`/`RobotState` exactly.
 
 ### DispatchCommand
 ```typescript

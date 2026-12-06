@@ -70,6 +70,71 @@ pnpm --filter @sdf/host-twin run dev
 
 ---
 
+## 3. MQTT mode (docker compose)
+
+The default transport (`TELEMETRY_TRANSPORT` unset) is **loopback** — the api runs the device simulation in-process and needs no broker. That's what `uv run uvicorn main:app --reload` in step 1 gives you. To run the real device → MQTT → api pipeline instead:
+
+```bash
+docker compose up -d --build
+```
+
+This builds one image (`apps/backend-sim/Dockerfile`) and starts three containers: `mosquitto` (eclipse-mosquitto:2), `api` (`TELEMETRY_TRANSPORT=mqtt`, bound to `http://127.0.0.1:8000`), and `simulator` (`python -m simulator.mqtt_runner`, `SIM_CHAOS_ENABLED=1`) — api and simulator share the same image, only the container `command` differs.
+
+Frontend still runs on the host, from the repo root, in a separate terminal:
+
+```bash
+pnpm --filter @sdf/host-twin dev
+```
+
+→ `http://localhost:3000` (`NEXT_PUBLIC_WS_URL` default already points at the api container's exposed port).
+
+Check the pipeline is actually using MQTT:
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+```json
+{"telemetry": {"transport": "mqtt", "broker": "connected", "reconnects": 0,
+               "invalid_msgs": 0, "handler_errors": 0, "unknown_device_msgs": 0,
+               "devices_online": 8, "devices_offline": 0}, "...": "..."}
+```
+
+`broker` is `"connected" | "reconnecting" | "n/a"` (`"n/a"` only in loopback mode).
+
+**Chaos** (crash/revive a single device, for manual disconnect testing — needs `SIM_CHAOS_ENABLED=1`, already set above):
+
+```bash
+docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"crash"}'
+docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"revive"}'
+```
+
+**Live MQTT integration tests** (`@pytest.mark.mqtt`; skipped by default unless `SDF_MQTT_TEST_HOST` is set) run inside the compose network, against the running `mosquitto` container:
+
+```bash
+docker compose run --rm -e SDF_MQTT_TEST_HOST=mosquitto api uv run --group dev pytest -m mqtt -v
+```
+
+The first run needs network access to fetch the `dev` dependency group.
+
+**Windows note:** aiomqtt (paho) needs asyncio's selector-based event loop; Windows defaults to `ProactorEventLoop`, which doesn't support it. Inside Docker (Linux) this doesn't apply. Running MQTT mode directly on Windows (no Docker) only works through uvicorn's `--reload`, because uvicorn picks a Selector loop on Windows **only** when `--reload` is set — which the `pnpm --filter @sdf/backend-sim dev` script already uses. Without `--reload`, use Docker for MQTT mode on Windows.
+
+**`uv.lock` is gitignored** (`apps/backend-sim/uv.lock`) — the Docker build (`COPY pyproject.toml uv.lock ./`) picks up whatever lock file is on disk locally, not a committed one.
+
+**Measurement scripts** (`apps/backend-sim/scripts/measure/`), run from the repo root against a running `docker compose up` stack:
+
+```bash
+apps/backend-sim/.venv/Scripts/python.exe apps/backend-sim/scripts/measure/e2e_latency.py \
+    --label mqtt --duration 60 --runs 3 --out docs/measurements/raw/phase10-e2e-mqtt.csv
+
+apps/backend-sim/.venv/Scripts/python.exe apps/backend-sim/scripts/measure/disconnect_latency.py \
+    --scenario crash --trials 10 --keepalive 5 --out docs/measurements/raw/phase10-disconnect.csv
+```
+
+Recorded results: `docs/measurements/phase10.md`. Design background: `docs/superpowers/specs/2026-12-06-phase10-mqtt-telemetry-design.md`.
+
+---
+
 ## Tests
 
 ```bash
@@ -135,7 +200,7 @@ Generates `apps/host-twin/plugins/temperatureAlertPlugin.tsx` (+ a smoke test in
 
 Implement the `Collector` (per-machine data collection, own polling cadence) or `PipelineStage` (per-tick state transform) protocol from `apps/backend-sim/plugins/contracts.py`, then add an instance to `apps/backend-sim/plugins/installed.py`'s `build_installed_collectors()` / `installed_pipeline_stages`. Requires a backend restart to take effect.
 
-**Minimal worked example:** `examples/plugins/example_collector.py` — a bare-bones `Collector` (`ExampleRandomWalkCollector`) that generates random-walk sensor values for a standalone machine id. Deliberately **not** wired into `installed.py`, for the same reason noted in the file's own docstring: a `Collector` claiming a machine id already owned by `SimulatorCollector` (`M1`–`M5`) raises immediately, while claiming a brand-new id registers/polls fine but is invisible on the dashboard (`broadcast_loop` only forwards machines placed on the canvas) — so unlike a `PipelineStage`, a `Collector` can't be demoed by just dropping it in and watching the screen. Use it to check the *shape* of a working implementation, and read `apps/backend-sim/plugins/simulator_collector.py` (the real production one) alongside it.
+**Minimal worked example:** `examples/plugins/example_collector.py` — a bare-bones `Collector` (`ExampleRandomWalkCollector`) that generates random-walk sensor values for a standalone machine id. Deliberately **not** wired into `installed.py`, for the same reason noted in the file's own docstring: a `Collector` claiming a machine id already owned by `DeviceStoreCollector` (collector id `devices`, which owns whatever machines are currently placed on the canvas — `M1`–`M5` by default) raises immediately, while claiming a brand-new id registers/polls fine but is invisible on the dashboard (`broadcast_loop` only forwards machines placed on the canvas) — so unlike a `PipelineStage`, a `Collector` can't be demoed by just dropping it in and watching the screen. Use it to check the *shape* of a working implementation, and read `apps/backend-sim/telemetry/collector.py` (the real production one) alongside it.
 
 ### ④ Backend dynamic loading
 
