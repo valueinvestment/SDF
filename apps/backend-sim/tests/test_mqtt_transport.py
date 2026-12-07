@@ -85,7 +85,8 @@ async def test_session_subscribes_publishes_pending_entities_and_reconnects():
     async def fake_sleep(d):
         sleeps.append(d)
 
-    t = MqttTransport(store, site="local", host="x", client_factory=factory, sleep=fake_sleep, rand=lambda: 0.5)
+    t = MqttTransport(store, site="local", host="x", client_factory=factory, sleep=fake_sleep, rand=lambda: 0.5,
+                      min_stable=0.0)   # every connected session counts as stable -> backoff resets
     await t.publish_entities([FleetEntity(id="M1", kind="machine", x=1, z=1)])   # before connect -> pending
     await t.start()
     for _ in range(50):
@@ -183,14 +184,62 @@ async def test_broker_state_stays_reconnecting_when_subscribe_fails():
             raise aiomqtt.MqttError("not authorized")
 
     async def fake_sleep(d):
-        raise StopLoop   # end the reconnect loop after the first failed session
+        await asyncio.Event().wait()   # park the reconnect loop after the first failed session
 
     t = MqttTransport(DeviceStateStore(), site="local", host="x",
                       client_factory=lambda: RejectingSubscribeClient(asyncio.Queue()), sleep=fake_sleep)
     await t.start()
-    with pytest.raises(StopLoop):
-        await t._task
+    for _ in range(50):
+        if states_at_subscribe:
+            break
+        await asyncio.sleep(0.01)
     assert states_at_subscribe == ["reconnecting"]   # not "connected" before SUBSCRIBE succeeded
+    await t.stop()
+
+
+def test_invalid_site_fails_fast_at_construction():
+    with pytest.raises(ValueError, match="SDF_SITE"):
+        MqttTransport(DeviceStateStore(), site="a/b", host="x", client_factory=lambda: None)
+    with pytest.raises(ValueError, match="SDF_SITE"):
+        build_transport({"TELEMETRY_TRANSPORT": "mqtt", "SDF_SITE": "+"}, DeviceStateStore())
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_marks_failed_and_restarts_the_bridge(capsys):
+    """A non-MQTT exception escaping the session must not silently kill the only bridge
+    task: it is logged, health shows broker=failed + crashes, and the loop restarts."""
+    inbox: asyncio.Queue = asyncio.Queue()
+    clients: list[FakeClient] = []
+    attempts = {"n": 0}
+    states_during_backoff: list[tuple[str, int]] = []
+
+    def factory():
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("unexpected library bug")
+        c = FakeClient(inbox)
+        clients.append(c)
+        return c
+
+    t: MqttTransport
+
+    async def fake_sleep(d):
+        h = t.health()
+        states_during_backoff.append((h["broker"], h["crashes"]))
+
+    t = MqttTransport(DeviceStateStore(), site="local", host="x", client_factory=factory,
+                      sleep=fake_sleep, rand=lambda: 0.5)
+    await t.start()
+    for _ in range(50):
+        if t.broker_state == "connected":
+            break
+        await asyncio.sleep(0.01)
+    assert states_during_backoff == [("failed", 1)]
+    assert t.broker_state == "connected" and len(clients) == 1
+    assert not t._task.done()
+    out = capsys.readouterr().out
+    assert "[mqtt-bridge] task crashed" in out and "unexpected library bug" in out
+    await t.stop()
 
 
 def test_health_key_sets_match_between_transports():

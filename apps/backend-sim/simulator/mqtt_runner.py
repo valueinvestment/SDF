@@ -18,8 +18,8 @@ import aiomqtt
 
 from simulator.fleet import Fleet
 from telemetry.codec import ChaosCommand, DeviceStatus, DispatchCmd, FleetEntities, decode, encode
-from telemetry.reconnect import reconnect_forever
-from telemetry.topics import TopicError, chaos_topic, device_topic, entities_topic, validate_id
+from telemetry.reconnect import MIN_STABLE, reconnect_forever, supervise_forever
+from telemetry.topics import TopicError, chaos_topic, device_topic, entities_topic, validate_id, validate_site
 
 MQTT_ERRORS = (aiomqtt.MqttError, OSError)
 
@@ -59,6 +59,7 @@ class DeviceLink:
         rand: Callable[[], float] = random.random,
         clock: Callable[[], float] = time.time,
         grace: float = STOP_GRACE,
+        min_stable: float = MIN_STABLE,
     ):
         self.site, self.kind, self.device_id = site, kind, device_id
         self._on_connected = on_connected
@@ -70,6 +71,7 @@ class DeviceLink:
         ))
         self._sleep, self._rand, self._clock = sleep, rand, clock
         self._grace = grace
+        self._min_stable = min_stable
         self._identifier = f"sdf-{site}-{device_id}"
         self._status_topic = device_topic(site, kind, device_id, "status")
         self._cmd_topic = device_topic(site, kind, device_id, "cmd")
@@ -102,9 +104,16 @@ class DeviceLink:
             return
         self._down = False
         self._pending_stop = None
-        self._task = asyncio.create_task(reconnect_forever(
-            self._session, label=f"device {self.device_id}", errors=MQTT_ERRORS,
-            sleep=self._sleep, rand=self._rand, should_stop=lambda: self._down,
+        # Supervised: a non-MQTT exception (a bug) is logged and only this device's link
+        # restarts after a backoff. Exiting the process instead would drop all 8 devices
+        # (8 LWTs) for one device's bug, and a persistent bug would crash-loop the fleet.
+        label = f"device {self.device_id}"
+        self._task = asyncio.create_task(supervise_forever(
+            lambda: reconnect_forever(
+                self._session, label=label, errors=MQTT_ERRORS, sleep=self._sleep, rand=self._rand,
+                should_stop=lambda: self._down, min_stable=self._min_stable, client_id=self._identifier,
+            ),
+            label=label, sleep=self._sleep, rand=self._rand, should_stop=lambda: self._down,
         ))
 
     async def _session(self, connected: Callable[[], None]) -> None:
@@ -433,7 +442,7 @@ async def supervise(control: asyncio.Task, ticks: asyncio.Task, stop: asyncio.Ev
 
 
 async def main() -> int:
-    site = os.environ.get("SDF_SITE", "local")
+    site = validate_site(os.environ.get("SDF_SITE", "local"))   # fail fast, before any connection
     host = os.environ.get("MQTT_HOST", "localhost")
     port = int(os.environ.get("MQTT_PORT", "1883"))
     keepalive = int(os.environ.get("SDF_DEVICE_KEEPALIVE", "5"))
@@ -447,12 +456,14 @@ async def main() -> int:
                              link_factory=link_factory, chaos_enabled=chaos)
 
     def control_client():
-        return aiomqtt.Client(hostname=host, port=port, identifier=f"sdf-sim-control-{site}", keepalive=15)
+        return aiomqtt.Client(hostname=host, port=port, identifier=control_id, keepalive=15)
+
+    control_id = f"sdf-sim-control-{site}"
 
     print(f"[simulator] starting site={site} broker={host}:{port} keepalive={keepalive}s chaos={chaos}", flush=True)
     control = asyncio.create_task(reconnect_forever(
         lambda connected: runner.control_session(control_client, connected),
-        label="simulator-control", errors=MQTT_ERRORS,
+        label="simulator-control", errors=MQTT_ERRORS, client_id=control_id,
     ))
     ticks = asyncio.create_task(runner.run_ticks())
     stop = asyncio.Event()

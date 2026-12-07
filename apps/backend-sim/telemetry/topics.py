@@ -29,6 +29,14 @@ def validate_id(device_id: str) -> str:
     return _validate_topic_level(device_id, "device id")
 
 
+def validate_site(site: str) -> str:
+    """For startup config checks: names the env var so a bad value fails with a clear error."""
+    try:
+        return _validate_topic_level(site, "site")
+    except TopicError as e:
+        raise TopicError(f"invalid SDF_SITE: {e}") from None
+
+
 def device_topic(site: str, kind: str, device_id: str, channel: str) -> str:
     _validate_topic_level(site, "site")
     if kind not in KINDS:

@@ -403,3 +403,38 @@ async def test_command_handler_exception_is_logged_and_link_stays_up(capsys):
     assert link.is_up and len(clients) == 1   # same session, no reconnect
     assert "dispatch bug" in capsys.readouterr().out
     await link.stop()
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_in_session_is_logged_and_link_restarts(capsys):
+    """A non-MQTT exception must not silently end one device's link task (the device would
+    stay offline while the rest of the process looks healthy): log it and restart the link."""
+    clients = []
+    sleeps: list[float] = []
+
+    def factory(identifier, will):
+        err = RuntimeError("unexpected library bug") if not clients else None
+        c = FakeClient(identifier, will, connect_error=err)
+        clients.append(c)
+        return c
+
+    async def fast_sleep(d):
+        sleeps.append(d)
+        await asyncio.sleep(0)
+
+    link = DeviceLink(site="local", kind="machine", device_id="M1", on_connected=noop,
+                      client_factory=factory, grace=0.2, clock=lambda: 1.0, sleep=fast_sleep,
+                      rand=lambda: 0.5)
+    link.start()
+    assert await wait_for(lambda: len(clients) == 2 and link.is_up)
+    assert sleeps == [1.0]
+    out = capsys.readouterr().out
+    assert "[device M1] task crashed" in out and "unexpected library bug" in out
+    await link.stop()
+
+
+@pytest.mark.asyncio
+async def test_simulator_main_rejects_invalid_site(monkeypatch):
+    monkeypatch.setenv("SDF_SITE", "a/b")
+    with pytest.raises(ValueError, match="SDF_SITE"):
+        await mqtt_runner.main()

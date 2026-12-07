@@ -7,9 +7,10 @@ from typing import Awaitable, Callable
 import aiomqtt
 
 from telemetry.codec import DispatchCmd, FleetEntities, FleetEntity, decode_event, decode_status, decode_telemetry, encode
-from telemetry.reconnect import reconnect_forever
+from telemetry.reconnect import MIN_STABLE, reconnect_forever, supervise_forever
 from telemetry.store import DeviceStateStore
-from telemetry.topics import TopicError, bridge_subscriptions, device_topic, entities_topic, parse_device_topic
+from telemetry.topics import (TopicError, bridge_subscriptions, device_topic, entities_topic, parse_device_topic,
+                             validate_site)
 
 DISPATCH_TIMEOUT = 3.0  # QoS1 PUBACK wait -- same budget as the simulator's EVENT_TIMEOUT
 
@@ -39,16 +40,19 @@ class MqttTransport:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rand: Callable[[], float] = random.random,
         clock: Callable[[], float] = time.time,
+        min_stable: float = MIN_STABLE,
     ):
         self._store = store
-        self._site = site
+        self._site = validate_site(site)   # fail at startup, not inside the bridge task
+        self._identifier = f"sdf-bridge-{site}"
         self._client_factory = client_factory or (lambda: aiomqtt.Client(
-            hostname=host, port=port, identifier=f"sdf-bridge-{site}",
+            hostname=host, port=port, identifier=self._identifier,
             keepalive=keepalive, clean_session=False,
         ))
         self._sleep = sleep
         self._rand = rand
         self._clock = clock
+        self._min_stable = min_stable
         self._client: aiomqtt.Client | None = None
         self._entities: FleetEntities | None = None
         self._task: asyncio.Task | None = None
@@ -56,13 +60,18 @@ class MqttTransport:
         self.reconnects = 0
         self.invalid_msgs = 0
         self.handler_errors = 0
+        self.crashes = 0
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
             return  # idempotent: a second start() must not leak a second bridge task
-        self._task = asyncio.create_task(reconnect_forever(
-            self._session, label="mqtt-bridge", errors=(aiomqtt.MqttError, OSError),
-            sleep=self._sleep, rand=self._rand, on_retry=self._on_retry,
+        self._task = asyncio.create_task(supervise_forever(
+            lambda: reconnect_forever(
+                self._session, label="mqtt-bridge", errors=(aiomqtt.MqttError, OSError),
+                sleep=self._sleep, rand=self._rand, on_retry=self._on_retry,
+                min_stable=self._min_stable, client_id=self._identifier,
+            ),
+            label="mqtt-bridge", sleep=self._sleep, rand=self._rand, on_crash=self._on_crash,
         ))
 
     async def stop(self) -> None:
@@ -74,6 +83,11 @@ class MqttTransport:
 
     def _on_retry(self) -> None:
         self.reconnects += 1
+
+    def _on_crash(self, _exc: BaseException) -> None:
+        # Shown by /health until the restarted loop reconnects; `crashes` stays as a record.
+        self.broker_state = "failed"
+        self.crashes += 1
 
     async def _session(self, connected: Callable[[], None]) -> None:
         try:
@@ -163,6 +177,7 @@ class MqttTransport:
             "reconnects": self.reconnects,
             "invalid_msgs": self.invalid_msgs,
             "handler_errors": self.handler_errors,
+            "crashes": self.crashes,
             "unknown_device_msgs": self._store.unknown_device_msgs,
             **self._store.counts(),
         }
