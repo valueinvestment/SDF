@@ -107,8 +107,8 @@
 - **마지막 스냅샷 보관**: `simulation_loop`가 마지막으로 브로드캐스트한 `SensorSnapshot`을 `latest_snapshot` 홀더에 저장. 오케스트레이터는 `simulator.tick()` 대신 이것을 읽는다.
 - `WebSocketGateway._handle_sync_entities`: 시뮬레이터 직접 조작 대신 `transport.publish_entities(entities)` 호출(+ `DetailSimulator` 동기화와 entity registry는 기존대로). store의 "알려진 장치 집합"도 이 목록으로 갱신.
 - 시작 시 `DEFAULT_ENTITIES`로 `publish_entities` 1회(프론트 접속 전에도 장치가 돌도록). api 재시작 직후엔 기본 레이아웃이 다시 발행되지만, 프론트가 재접속하며 `sync_entities`를 즉시 보내므로 곧 덮인다.
-- Agent B: 기계 위치를 엔티티 목록(`gateway` registry의 좌표)에서 조회 → 사용자 추가 기계 `KeyError` 해소. 후보 로봇에서 `offline` 제외(10a). fallback이 무조건 `R1`을 고르던 것을 "online 로봇 중 최근접, 없으면 dispatch 생략"으로 변경(10b).
-- `/health`에 `telemetry: {transport, broker: "connected"|"reconnecting"|"n/a", reconnects, devices_online, devices_offline}` 추가.
+- Agent B: 기계 위치를 엔티티 목록(`gateway` registry의 좌표)에서 조회 → 사용자 추가 기계 `KeyError` 해소. 후보 로봇에서 `offline` 제외(10a). fallback이 무조건 `R1`을 고르던 것을 "idle 로봇 중 최근접, idle이 없으면 기계 앞에서 대기 중인(`arrived`) 로봇 중 최근접, 둘 다 없으면 dispatch 생략"으로 변경(10b). 이동 중(`moving`)·출동 중(`dispatched`)·`offline` 로봇은 절대 고르지 않는다(진행 중 임무를 조용히 덮어쓰거나, clean session이라 큐잉되지 않는 명령을 보내는 것을 막기 위해).
+- `/health`에 `telemetry: {transport, broker: "connected"|"reconnecting"|"failed"|"n/a", reconnects, crashes, devices_online, devices_offline, ...}` 추가. `failed`는 브리지 태스크가 MQTT 외 예외로 죽어 supervisor가 재시작을 기다리는 동안의 상태, `crashes`는 그 누적 횟수.
 
 ## 5. 토픽·payload·QoS
 
@@ -234,7 +234,7 @@ WS 메시지 스키마는 **추가만** 한다. CLAUDE.md 규칙("바꿔야 하�
   - 이동 계산은 순수 함수 `lib/robotMotion.ts`로 분리해 vitest로 검증.
 - 로봇 재질: `status === "offline"`이면 회색. 기계: 구현 중 확인한 결과 3D 씬은 기계 status 색을 원래 적용하지 않았다(`getMachineMaterial` 미사용, 재질은 기계 간 공유). 그래서 offline 기계는 메시별로 공유 회색 재질로 교체하고 원래 재질을 userData에 보관했다가 복구(`setMachineOffline`). `STATUS_COLORS.offline` 추가.
 - 구현 중 발견한 기존 버그: `useWebSocket`이 `sensor_update`를 큐를 거치지 않고 즉시 적용하면서 `robotPosRef` 갱신이 죽은 코드가 되어 있었다(클라이언트 순찰이 가리고 있었음). `applySensorUpdate`로 추출해 즉시 경로에서 갱신.
-- 보간 속도: 보고 위치와의 거리가 2 units 이상이면(재접속·홈 이동) 즉시 스냅, 아니면 지금 이동 속도로 보간.
+- 보간 속도: 보고 위치와의 거리가 2 units 이상이면(재접속·홈 이동) 즉시 스냅, 아니면 `FOLLOW_SPEED` = 로봇 속도(`ROBOT_SPEED`)의 **2배**로 보고 위치를 쫓는다(의도된 값). 실제 로봇 속도와 같으면 수신 지연만큼 생긴 간격이 영원히 줄지 않으므로, 더 빠르게 쫓아 렌더링이 보고 위치에 따라붙게 한다.
 
 ## 9. 측정 계획
 

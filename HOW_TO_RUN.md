@@ -96,17 +96,19 @@ curl http://127.0.0.1:8000/health
 
 ```json
 {"telemetry": {"transport": "mqtt", "broker": "connected", "reconnects": 0,
-               "invalid_msgs": 0, "handler_errors": 0, "unknown_device_msgs": 0,
+               "invalid_msgs": 0, "handler_errors": 0, "crashes": 0, "unknown_device_msgs": 0,
                "devices_online": 8, "devices_offline": 0}, "...": "..."}
 ```
 
-`broker` is `"connected" | "reconnecting" | "n/a"` (`"n/a"` only in loopback mode).
+`broker` is `"connected" | "reconnecting" | "failed" | "n/a"` (`"n/a"` only in loopback mode). `"failed"` means the bridge task died from a non-MQTT exception (a bug — the traceback is in `docker compose logs api` as `[mqtt-bridge] task crashed ...`); it is restarted automatically after a backoff (1s doubling up to 30s), and `crashes` counts how often that happened. A device link in the simulator that dies the same way is logged as `[device <id>] task crashed ...` and only that link restarts.
+
+**One api (and one simulator) per site.** The bridge connects with the fixed client id `sdf-bridge-<site>` and a persistent session (so QoS 1 status/events survive a short bridge drop), and the simulator uses `sdf-sim-control-<site>` / `sdf-<site>-<device>`. Two processes with the same id — e.g. a local `uvicorn --reload` in MQTT mode while the `api` container runs, or orphaned Windows `--reload` workers — make the broker kick one for the other in a loop. The logs then show `WARNING possible duplicate client id 'sdf-bridge-local': another process is using it`, and the reconnect backoff stops resetting so the loop slows down instead of reconnecting every second. Fix it by stopping the extra process (or giving it a different `SDF_SITE`).
 
 **Chaos** (crash/revive a single device, for manual disconnect testing — needs `SIM_CHAOS_ENABLED=1`, already set above):
 
 ```bash
-docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"crash"}'
-docker exec sdf-mosquitto mosquitto_pub -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"revive"}'
+docker exec sdf-mosquitto mosquitto_pub -q 1 -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"crash"}'
+docker exec sdf-mosquitto mosquitto_pub -q 1 -t sdf/local/sim/chaos -m '{"deviceId":"R1","action":"revive"}'
 ```
 
 **Watch dispatch commands** (Phase 10b) — the agent chain sends a QoS 1 `DispatchCmd` to the chosen robot after each automatic fault (every 60–120s); the robot answers on its `event` topic with `mission_accepted`, `route_changed` (`pathType: "dispatch"`), `arrived`, and ~10s later `route_changed` (`pathType: "idle_patrol"`):
@@ -116,7 +118,7 @@ docker exec sdf-mosquitto mosquitto_sub -v -t 'sdf/local/robot/+/cmd' -t 'sdf/lo
 docker compose logs -f simulator | grep cmd     # [simulator] cmd m-xxxxxxxx -> 'R2' accepted=True
 ```
 
-Without `ANTHROPIC_API_KEY`, Agent B falls back to the nearest idle robot (else the nearest online one) with an empty path (straight line to the machine). A crashed robot (chaos `crash` above) is never chosen until it is revived.
+Without `ANTHROPIC_API_KEY`, Agent B falls back to the nearest idle robot, else the nearest robot holding at a machine (`arrived`), with an empty path (straight line to the machine); with neither, no dispatch is sent. A moving or dispatched robot is never chosen (that would silently replace its mission), and neither is an offline one — so a crashed robot (chaos `crash` above) is never chosen until it is revived.
 
 **Live MQTT integration tests** (`@pytest.mark.mqtt`; skipped by default unless `SDF_MQTT_TEST_HOST` is set) run inside the compose network, against the running `mosquitto` container:
 
@@ -124,7 +126,13 @@ Without `ANTHROPIC_API_KEY`, Agent B falls back to the nearest idle robot (else 
 docker compose run --rm -e SDF_MQTT_TEST_HOST=mosquitto api uv run --group dev pytest -m mqtt -v
 ```
 
-The first run needs network access to fetch the `dev` dependency group.
+The first run needs network access to fetch the `dev` dependency group. Each test uses a throwaway site `it<digits>` and clears the retained topics it creates. Leftovers from older runs can be listed and cleared (site `local` is refused unless `--force`):
+
+```bash
+docker exec sdf-mosquitto mosquitto_sub -t 'sdf/+/+/+/status' -v -W 2 --retained-only   # list (exits with "Timed out")
+apps/backend-sim/.venv/Scripts/python.exe apps/backend-sim/scripts/clear_retained.py --prefix it --dry-run
+apps/backend-sim/.venv/Scripts/python.exe apps/backend-sim/scripts/clear_retained.py --prefix it
+```
 
 **Windows note:** aiomqtt (paho) needs asyncio's selector-based event loop; Windows defaults to `ProactorEventLoop`, which doesn't support it. Inside Docker (Linux) this doesn't apply. Running MQTT mode directly on Windows (no Docker) only works through uvicorn's `--reload`, because uvicorn picks a Selector loop on Windows **only** when `--reload` is set — which the `pnpm --filter @sdf/backend-sim dev` script already uses. Without `--reload`, use Docker for MQTT mode on Windows.
 
