@@ -7,7 +7,12 @@ Scenarios (spec section 9):
 
 Usage (repo root, stack running, SIM_CHAOS_ENABLED=1 for crash):
   apps/backend-sim/.venv/Scripts/python.exe apps/backend-sim/scripts/measure/disconnect_latency.py \
-      --scenario crash --trials 10 --keepalive 5 --out docs/measurements/raw/phase10-disconnect.csv
+      --scenario crash --trials 10 --keepalive 5 --out docs/measurements/raw/phase10-disconnect-v2.csv
+
+docker CLI calls run in a worker thread so the WS/MQTT readers keep timestamping while
+the CLI is in flight (v1 called subprocess.run on the event loop, which froze both readers
+until the CLI returned). asyncio.create_subprocess_exec is not an option: the Windows
+Selector loop aiomqtt needs has no subprocess support (NotImplementedError).
 """
 import argparse
 import asyncio
@@ -28,8 +33,14 @@ from telemetry.topics import chaos_topic, parse_device_topic  # noqa: E402
 SIM_CONTAINER = "sdf-simulator"
 
 
-def docker(*args: str) -> None:
+def _docker_blocking(*args: str) -> None:
     subprocess.run(["docker", *args], check=True, capture_output=True)
+
+
+async def docker(*args: str) -> float:
+    """Run a docker CLI command off the event loop; return the wall time it finished."""
+    await asyncio.to_thread(_docker_blocking, *args)
+    return time.time()
 
 
 class Watch:
@@ -115,31 +126,31 @@ async def main() -> None:
         with out.open("a", newline="") as f:
             w = csv.writer(f)
             if new_file:
-                w.writerow(["scenario", "keepalive_s", "trial", "targets", "t_ui_ms", "t_lwt_ms"])
+                w.writerow(["scenario", "keepalive_s", "trial", "targets", "t_ui_ms", "t_lwt_ms", "t_cli_ms"])
             for trial in range(1, args.trials + 1):
                 await asyncio.sleep(2)
                 watch.reset()
-                t0 = time.time()
+                cli = None
+                t0 = time.time()   # immediately before the trigger is issued
                 if args.scenario == "crash":
                     await ctl.publish(chaos_topic(args.site), encode(ChaosCommand(deviceId=args.device, action="crash")), qos=1)
-                elif args.scenario == "kill":
-                    docker("kill", SIM_CONTAINER)
                 else:
-                    docker("pause", SIM_CONTAINER)
+                    cli = asyncio.create_task(docker("kill" if args.scenario == "kill" else "pause", SIM_CONTAINER))
                 await wait_until(lambda: all(d in watch.ui_offline_at and d in watch.lwt_at for d in targets), args.timeout)
                 ui_ms = elapsed_ms(watch.ui_offline_at, targets, t0)    # None = not observed within timeout
                 lwt_ms = elapsed_ms(watch.lwt_at, targets, t0)
-                w.writerow([args.scenario, args.keepalive, trial, len(targets), ui_ms, lwt_ms])
+                cli_ms = round((await cli - t0) * 1000, 1) if cli is not None else None   # CLI round trip
+                w.writerow([args.scenario, args.keepalive, trial, len(targets), ui_ms, lwt_ms, cli_ms])
                 f.flush()
                 rows.append((ui_ms, lwt_ms))
-                print(f"trial {trial}: t_ui={ui_ms}ms t_lwt={lwt_ms}ms", flush=True)
+                print(f"trial {trial}: t_ui={ui_ms}ms t_lwt={lwt_ms}ms t_cli={cli_ms}ms", flush=True)
                 # recover
                 if args.scenario == "crash":
                     await ctl.publish(chaos_topic(args.site), encode(ChaosCommand(deviceId=args.device, action="revive")), qos=1)
                 elif args.scenario == "kill":
-                    docker("start", SIM_CONTAINER)
+                    await docker("start", SIM_CONTAINER)
                 else:
-                    docker("unpause", SIM_CONTAINER)
+                    await docker("unpause", SIM_CONTAINER)
                 ok = await wait_until(lambda: all(watch.statuses.get(d) not in (None, "offline") for d in devices), 60)
                 if not ok:
                     print("recovery timed out; stopping", flush=True)
