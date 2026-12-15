@@ -9,6 +9,7 @@ dependencies = [
     "anthropic>=0.28.0",
     "python-dotenv==1.0.1",
     "pydantic>=2.11.0",
+    "aiomqtt>=2.5.1",
 ]
 
 [dependency-groups]
@@ -19,3 +20,8 @@ dev = [
 ]
 
 [tool.uv]
+
+[tool.pytest.ini_options]
+markers = [
+    "mqtt: needs a live MQTT broker; set SDF_MQTT_TEST_HOST (run inside docker compose)",
+]

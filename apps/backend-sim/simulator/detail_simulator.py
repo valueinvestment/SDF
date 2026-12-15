@@ -1,18 +1,19 @@
 import random
 import time
-from simulator.sensor_simulator import MACHINE_POSITIONS, ROBOT_POSITIONS
+from simulator.fleet import DEFAULT_ENTITIES
+
+DEFAULT_MACHINE_IDS = [e.id for e in DEFAULT_ENTITIES if e.kind == "machine"]
 
 PARTS = ["body", "motor", "actuator", "sensor_unit"]
 
 class DetailSimulator:
-    def __init__(self, seed: int = 0):
+    def __init__(self, seed: int = 0, machine_ids: list[str] | None = None):
         self._rng = random.Random(seed)
+        ids = DEFAULT_MACHINE_IDS if machine_ids is None else machine_ids
         self._base_wear: dict[str, dict[str, float]] = {
-            mid: {p: self._rng.uniform(10, 70) for p in PARTS}
-            for mid in MACHINE_POSITIONS
+            mid: {p: self._rng.uniform(10, 70) for p in PARTS} for mid in ids
         }
-        self._faulted_parts: dict[str, set[str]] = {mid: set() for mid in MACHINE_POSITIONS}
-        self._robot_positions: dict[str, tuple[float, float]] = dict(ROBOT_POSITIONS)
+        self._faulted_parts: dict[str, set[str]] = {mid: set() for mid in ids}
 
     def inject_component_fault(self, machine_id: str, part: str) -> None:
         self._faulted_parts[machine_id].add(part)
@@ -32,15 +33,8 @@ class DetailSimulator:
             self._base_wear.pop(mid, None)
             self._faulted_parts.pop(mid, None)
 
-    def sync_robots(self, robots: dict[str, tuple[float, float]]) -> None:
-        """Add newly tracked robots, remove untracked ones."""
-        self._robot_positions = dict(robots)
-
     def has_machine(self, machine_id: str) -> bool:
         return machine_id in self._base_wear
-
-    def has_robot(self, robot_id: str) -> bool:
-        return robot_id in self._robot_positions
 
     def get_machine_detail(self, machine_id: str) -> dict:
         now = time.time()
@@ -87,22 +81,4 @@ class DetailSimulator:
             "operationRate": round(operation_rate, 1),
             "components": components,
             "thermalGrid": thermal_grid,
-        }
-
-    def get_robot_path(self, robot_id: str) -> dict:
-        pos = self._robot_positions.get(robot_id, (10.0, 10.0))
-        patrol = [
-            [pos[0], pos[1]],
-            [pos[0] + 3, pos[1]],
-            [pos[0] + 3, pos[1] + 3],
-            [pos[0], pos[1] + 3],
-            [pos[0], pos[1]],
-        ]
-        return {
-            "robotId": robot_id,
-            "currentPos": list(pos),
-            "recommendedPath": patrol,
-            "targetEntityId": None,
-            "eta": 0,
-            "pathType": "idle_patrol",
         }

@@ -38,13 +38,13 @@ export default function Home() {
   const {
     robotPosRef, machineGroupsRef,
     updatePathLine, clearPathLine,
-    updateRobotPath, updateComponentFault,
+    updateComponentFault,
     applyMeshOverlay,
   } = useThreeScene(canvasRef)
   const demoMode = useFactoryStore((s) => s.demoMode)
   const { status: wsStatus } = useWebSocket(
     WS_URL, demoMode, robotPosRef, machineGroupsRef,
-    updatePathLine, clearPathLine, updateComponentFault, updateRobotPath,
+    updatePathLine, clearPathLine, updateComponentFault,
   )
 
   useSimulator({ wsConnected: wsStatus === "connected" })
