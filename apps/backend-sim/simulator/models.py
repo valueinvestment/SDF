@@ -2,7 +2,7 @@ from pydantic import BaseModel
 from typing import Literal, Dict, Any
 
 MachineStatus = Literal["normal", "degraded", "fault", "offline"]
-RobotStatus = Literal["idle", "moving", "dispatched", "arrived"]
+RobotStatus = Literal["idle", "moving", "dispatched", "arrived", "offline"]
 
 class MachineState(BaseModel):
     vibration: float      # Hz
@@ -20,6 +20,7 @@ class SensorSnapshot(BaseModel):
     ts: int               # unix ms
     machines: Dict[str, MachineState]
     robots: Dict[str, RobotState]
+    srcTs: Dict[str, int] = {}  # device id -> last telemetry publish time (unix ms); measurement (a)
 
 class DispatchCommand(BaseModel):
     robotId: str

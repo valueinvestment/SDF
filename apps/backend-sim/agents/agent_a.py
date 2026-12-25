@@ -4,6 +4,7 @@ import re
 import time
 from dataclasses import dataclass
 from anthropic import AsyncAnthropic
+from agents.console import console_safe as _console_safe
 
 @dataclass
 class AnomalyReport:
@@ -41,14 +42,14 @@ Analyze the sensor data and identify the anomaly. Return ONLY valid JSON with no
 
     try:
         async with asyncio.timeout(60):
-            print(f"\n[Agent A] REQUEST machine={machine_id}\n{prompt}\n")
+            print(f"\n[Agent A] REQUEST machine={machine_id}\n{_console_safe(prompt)}\n")
             response = await client.messages.create(
                 model="claude-sonnet-4-6",
                 max_tokens=256,
                 messages=[{"role": "user", "content": prompt}],
             )
             raw = response.content[0].text
-            print(f"[Agent A] RESPONSE\n{raw}\n")
+            print(f"[Agent A] RESPONSE\n{_console_safe(raw)}\n")
             return parse_agent_a_response(raw)
     except Exception:
         return AnomalyReport(severity="unknown", classification="timeout", affected_components=[], confidence=0.0, fallback=True)
