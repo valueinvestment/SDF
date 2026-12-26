@@ -18,9 +18,9 @@
 
 **왜 필요했는가:** 이 앱은 16ms 프레임 예산을 두고 경쟁하는 근본적으로 다른 갱신 주기를 3개 갖고 있다 — 3D 로봇 위치는 10Hz로 도착하고, 센서 차트는 매번 다시 그리지 않아도 살아있는 느낌이 나야 하며, 에이전트 패널은 이산적 이벤트에서만 바뀐다.
 
-**안 했으면 생겼을 문제:** 10Hz 위치 업데이트를 (상태관리 라이브러리를 거치더라도) React 상태에 쓰면 쓸 때마다 React 재조정(reconciliation)이 발동한다. 로봇 여러 대 기준 10Hz면 초당 수십 번의 트리 재조정이 Three.js 자체의 `requestAnimationFrame` 루프와 같은 프레임 예산을 두고 직접 경쟁하게 되어 눈에 보이는 끊김이 생긴다.
+**안 했으면 생겼을 문제:** 로봇 위치를 컴포넌트가 구독하는 상태(`useState`나 위치를 고르는 Zustand selector)로 관리하면 10Hz 업데이트마다 React 재조정이 일어나고, 그 시간을 Three.js의 `requestAnimationFrame` 루프와 같은 메인 스레드에서 나눠 써야 한다.
 
-**개발 후 개선된 점:** 로봇 위치는 React/Zustand를 완전히 우회한다 — `useWebSocket`이 `useRef`(`robotPosRef`)에 직접 쓰고, Three.js 애니메이트 루프가 그 ref를 읽는다. 위치 업데이트로 인한 **React 리렌더 0회** — 코드에서 직접 검증 가능하다(위치 쓰기가 `useState`/Zustand를 전혀 거치지 않음). 센서 차트는 반대로 Zustand를 구독해서 업데이트마다 다시 그린다 — ECharts 자체의 Canvas 렌더러를 쓰기 때문인데, 여기서 요구된 건 모든 곳에서 리렌더를 없애는 게 아니라 두 독립 렌더러를 서로 격리하는 것뿐이었기에 위치 파이프라인보다 의도적으로 더 단순한 경로를 택했다.
+**개발 후 개선된 점:** `useWebSocket`이 로봇 좌표를 `robotPosRef`에 쓰고, Three.js 애니메이트 루프가 그 ref를 읽는다. 같은 `sensor_update`가 Zustand `robots` 값에도 쓰이지만(`store/factoryStore.ts:257`) 이 값을 selector로 고르는 컴포넌트가 없고, 3D 루프는 `getState()`로 읽으므로 렌더로 이어지지 않는다. 헤드리스 Chrome에서 React 커밋을 세어 보니, 기계 값을 고정하고 로봇 좌표만 바꿔도 메시지 1건당 커밋 수와 컴포넌트별 렌더 수가 좌표까지 고정했을 때와 같았다. 즉 **로봇 위치 변경으로 늘어나는 React 렌더는 0회**다([측정 기록](./measurements/react-render-robot-position.md)). 다만 앱 전체의 재조정이 0회인 것은 아니다. 같은 메시지로 차트 히스토리가 갱신되어 `sensor_update` 1건마다 커밋 1회가 일어나고, 기계별 차트(`SensorChartInner` 5개)와 이를 구독하는 플러그인 패널이 다시 그려진다. 차트는 ECharts의 Canvas 렌더러를 쓰고, 여기서 필요했던 건 3D 렌더러와 차트 렌더러를 분리하는 것이었기에 위치 경로보다 단순한 구독 방식을 택했다.
 
 ### 1.2 Next.js API 라우트 대신 독립된 FastAPI 백엔드
 

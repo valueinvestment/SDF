@@ -1,0 +1,72 @@
+[
+  {
+    "phase": 0,
+    "mode": "fixed",
+    "windowMs": 10000,
+    "wsFrames": 92,
+    "commits": 92,
+    "renders": {
+      "SensorChartInner": 460,
+      "BaseECharts": 552,
+      "SensorChartPanel": 92,
+      "SessionRecorderPanel": 92
+    },
+    "mounts": {},
+    "hookError": null
+  },
+  {
+    "phase": 1,
+    "mode": "moving",
+    "windowMs": 10000,
+    "wsFrames": 95,
+    "commits": 95,
+    "renders": {
+      "SensorChartInner": 475,
+      "BaseECharts": 570,
+      "SensorChartPanel": 95,
+      "SessionRecorderPanel": 95
+    },
+    "mounts": {},
+    "hookError": null
+  },
+  {
+    "phase": 2,
+    "mode": "silent",
+    "windowMs": 10000,
+    "wsFrames": 0,
+    "commits": 0,
+    "renders": {},
+    "mounts": {},
+    "hookError": null
+  },
+  {
+    "phase": 3,
+    "mode": "fixed",
+    "windowMs": 10000,
+    "wsFrames": 91,
+    "commits": 91,
+    "renders": {
+      "SensorChartInner": 455,
+      "BaseECharts": 546,
+      "SensorChartPanel": 91,
+      "SessionRecorderPanel": 91
+    },
+    "mounts": {},
+    "hookError": null
+  },
+  {
+    "phase": 4,
+    "mode": "moving",
+    "windowMs": 10000,
+    "wsFrames": 93,
+    "commits": 93,
+    "renders": {
+      "SensorChartInner": 465,
+      "BaseECharts": 558,
+      "SensorChartPanel": 93,
+      "SessionRecorderPanel": 93
+    },
+    "mounts": {},
+    "hookError": null
+  }
+]

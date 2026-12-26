@@ -2,18 +2,18 @@
 
 The 10 strongest, most defensible engineering decisions from this project, pre-formatted for the **XYZ resume-bullet formula** ("Accomplished **[X]**, measured by **[Y]**, by doing **[Z]**"). Full context and the other 9 decisions not included here are in [`docs/RESUME_HIGHLIGHTS.md`](./RESUME_HIGHLIGHTS.md).
 
-**A note on honesty:** every number below is either a repository-verifiable count (tests, bugs, commits) or a directly-derivable technical claim (e.g., "zero re-renders" follows mechanically from the code — position writes never touch React state). There are no fabricated business metrics (revenue, users, "% faster") — this is a solo portfolio project, and inventing numbers an interviewer could ask you to defend in more detail would backfire. Use the technical specificity itself as the credibility signal.
+**A note on honesty:** every number below is either a repository-verifiable count (tests, bugs, commits) or a technical claim checked against the code and a measurement (e.g., "zero added re-renders from position changes" was confirmed by counting React commits in headless Chrome). There are no fabricated business metrics (revenue, users, "% faster") — this is a solo portfolio project, and inventing numbers an interviewer could ask you to defend in more detail would backfire. Use the technical specificity itself as the credibility signal.
 
 ---
 
-## 1. Real-time 10Hz position pipeline with zero React re-renders
+## 1. Real-time 10Hz position pipeline where robot movement adds no React renders
 
-**Draft bullet:** *Eliminated all React re-renders from a 10Hz real-time position stream by routing updates through a `useRef` bypass read directly by the `requestAnimationFrame` render loop, keeping a dual-renderer (Three.js + React DOM) dashboard smooth under continuous high-frequency updates.*
+**Draft bullet:** *Kept robot position changes in a 10Hz stream from adding any React renders by having the Three.js animation loop read positions from a ref and leaving no component subscribed to them, confirmed by counting React commits in headless Chrome.*
 
-- **X (what):** a 10Hz-updating 3D visualization stayed smooth alongside a React UI tree.
-- **Y (measured by):** zero React reconciliations triggered by position data — a mechanically-verifiable property of the code (position writes go to `useRef`, never to `useState`/Zustand), documented as a measured characteristic in the architecture doc's performance table.
-- **Z (how):** identified that the standard "put it in state" pattern would cause 10Hz reconciliation storms, and built a ref-based bypass consumed directly by the animation loop instead.
-- **Why this is strong in an interview:** it's a concrete, explainable rendering-performance tradeoff you can whiteboard in 60 seconds, with a specific number (10Hz) and a specific mechanism (ref bypass), not a vague "optimized performance" claim.
+- **X (what):** 10Hz robot movement in the 3D view adds no React UI renders.
+- **Y (measured by):** zero added React renders from robot position changes. With machine values held constant in a 10Hz stream, changing only robot coordinates produced the same commits and per-component renders per message as keeping coordinates fixed ([measurement](./measurements/react-render-robot-position.md)). One commit per sensor message remains, caused by chart updates.
+- **Z (how):** coordinates go to `robotPosRef`, which the 3D loop reads directly. The same values are also written to the Zustand `robots` slice, but no component selects it and the loop reads it via `getState()`.
+- **Why this is strong in an interview:** a rendering tradeoff you can whiteboard quickly, with numbers (10Hz, zero added renders) and a measurement method (a stand-in DevTools hook counting commits). You can also state the limit up front: charts still re-render on every message.
 
 ## 2. Recognized and avoided a serverless timeout collision before it became a production incident
 
